@@ -198,6 +198,7 @@ private struct HermesProfileOverview: Identifiable {
     let configuredPlatforms: [PlatformInstance]
     let enabledPlatformCount: Int
     let totalModelCount: Int
+    let multiAI: HermesMultiAISummary
     let configExists: Bool
     let envExists: Bool
     let soulExists: Bool
@@ -208,7 +209,7 @@ private struct SettingsTabPage: Identifiable {
     let id: SettingsTab
     let title: String
     let systemImage: String
-    let view: AnyView
+    let view: () -> AnyView
 }
 
 private struct SettingsTabHost: View {
@@ -218,9 +219,24 @@ private struct SettingsTabHost: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             ForEach(pages) { page in
-                page.view
+                LazySettingsTabContent(isSelected: selectedTab == page.id, content: page.view)
                     .tabItem { Label(page.title, systemImage: page.systemImage) }
                     .tag(page.id)
+            }
+        }
+    }
+}
+
+private struct LazySettingsTabContent: View {
+    let isSelected: Bool
+    let content: () -> AnyView
+
+    var body: some View {
+        Group {
+            if isSelected {
+                content()
+            } else {
+                Color.clear
             }
         }
     }
@@ -298,6 +314,20 @@ struct SettingsView: View {
     @State private var packMessages: [HermesPackKind: String] = [:]
     @State private var packReceipts: [String: HermesPackStepReceipt] = [:]
     @State private var activePackSheet: HermesPackKind?
+    @State private var agentSearchIndexTask: Task<Void, Never>?
+    @State private var memoryReloadTask: Task<Void, Never>?
+    @State private var skillReloadTask: Task<Void, Never>?
+    @State private var capabilityPacksTask: Task<Void, Never>?
+    @State private var capabilityPacksSignature: String?
+    @State private var stationCapabilityCardsCache: [HermesCapabilityCard] = []
+    @State private var stationCapabilityRecommendationsCache: [HermesCapabilityRecommendation] = []
+    @State private var profileOverviewsCache: [HermesProfileOverview] = []
+    @State private var memorySourceOptionsCache: [String] = []
+    @State private var filteredMemoryEntriesCache: [MemoryCatalogEntry] = []
+    @State private var filteredSkillEntriesCache: [SkillCatalogEntry] = []
+    @State private var filteredAgentsCache: [AgentSessionRow] = []
+    @State private var filteredBoundAgentsCache: [AgentSessionRow] = []
+    @State private var filteredUnboundAgentsCache: [AgentSessionRow] = []
 
     var body: some View {
         settingsContent
@@ -319,9 +349,9 @@ struct SettingsView: View {
                 guard !hasLoadedDraft else { return }
                 syncDrafts()
                 refreshPlatformInstances()
-                reloadKnowledgeCatalogs()
-                reloadAgentSearchIndex()
-                loadCapabilityPacks()
+                refreshProfileOverviews(force: true)
+                refreshStationCapabilityData(force: true)
+                loadSelectedTabData()
                 hasLoadedDraft = true
             }
             .onChange(of: settingsStore.settings) { _, newValue in
@@ -331,9 +361,12 @@ struct SettingsView: View {
                 selectedPlatformInstanceID = nil
                 refreshPlatformInstances()
                 syncModelSelection()
-                reloadKnowledgeCatalogs()
-                reloadAgentSearchIndex()
-                loadCapabilityPacks()
+                capabilityPacksSignature = nil
+                refreshStationCapabilityData(force: true)
+                loadSelectedTabData(force: true)
+            }
+            .onChange(of: settingsStore.profiles) { _, _ in
+                refreshProfileOverviews(force: true)
             }
             .onChange(of: profileStore.snapshot) { _, newValue in
                 hermesDraft = newValue.draft
@@ -341,11 +374,17 @@ struct SettingsView: View {
                 syncSmartRoutingDrafts(from: newValue.routing)
                 refreshPlatformInstances()
                 refreshPlatformDiagnostics()
+                refreshProfileOverviews(force: true)
+                refreshStationCapabilityData()
                 loadCapabilityPacks()
             }
             .onChange(of: stationDiagnosticsTrigger) { _, _ in
                 refreshPlatformDiagnostics()
+                refreshStationCapabilityData()
                 loadCapabilityPacks()
+            }
+            .onChange(of: selectedTab) { _, _ in
+                loadSelectedTabData()
             }
             .onChange(of: selectedModelProviderID) { _, _ in
                 syncSelectedSavedModel()
@@ -366,31 +405,32 @@ struct SettingsView: View {
                 loadTranscript(for: agent)
             }
             .onChange(of: agentSelectionTrigger) { _, _ in
-                syncAgentSelection()
+                refreshAgentDerivedState(force: true)
+            }
+            .onChange(of: agentSearchIndexTrigger) { _, _ in
                 reloadAgentSearchIndex()
             }
             .onChange(of: memoryFilterTrigger) { _, _ in
-                syncMemorySelection()
+                refreshMemoryDerivedState(force: true)
             }
             .onChange(of: skillFilterTrigger) { _, _ in
-                syncSkillSelection()
-                loadCapabilityPacks()
+                refreshSkillDerivedState(force: true)
             }
     }
 
     private func makeSettingsTabPages() -> [SettingsTabPage] {
         [
-            SettingsTabPage(id: .station, title: "Hermes", systemImage: "square.grid.2x2", view: AnyView(stationTab)),
-            SettingsTabPage(id: .general, title: "通用", systemImage: "gearshape", view: AnyView(generalTab)),
-            SettingsTabPage(id: .model, title: "模型", systemImage: "cpu", view: AnyView(modelTab)),
-            SettingsTabPage(id: .sessions, title: "Sessions", systemImage: "person.2", view: AnyView(agentTab)),
-            SettingsTabPage(id: .memory, title: "Memory", systemImage: "brain.head.profile", view: AnyView(memoryTab)),
-            SettingsTabPage(id: .skills, title: "Skills", systemImage: "wand.and.stars", view: AnyView(skillsTab)),
-            SettingsTabPage(id: .tools, title: "Tools", systemImage: "wrench.and.screwdriver", view: AnyView(HermesToolsSettingsView(settings: settingsStore.settings))),
-            SettingsTabPage(id: .cronjobs, title: "Cron", systemImage: "clock.badge", view: AnyView(HermesCronJobsSettingsView(settings: settingsStore.settings))),
-            SettingsTabPage(id: .usage, title: "Usage", systemImage: "chart.bar", view: AnyView(usageTab)),
-            SettingsTabPage(id: .platforms, title: "Platforms", systemImage: "network", view: AnyView(platformsTab)),
-            SettingsTabPage(id: .environment, title: "环境", systemImage: "folder", view: AnyView(environmentTab)),
+            SettingsTabPage(id: .station, title: "Hermes", systemImage: "square.grid.2x2", view: { AnyView(stationTab) }),
+            SettingsTabPage(id: .general, title: "通用", systemImage: "gearshape", view: { AnyView(generalTab) }),
+            SettingsTabPage(id: .model, title: "模型", systemImage: "cpu", view: { AnyView(modelTab) }),
+            SettingsTabPage(id: .sessions, title: "Sessions", systemImage: "person.2", view: { AnyView(agentTab) }),
+            SettingsTabPage(id: .memory, title: "Memory", systemImage: "brain.head.profile", view: { AnyView(memoryTab) }),
+            SettingsTabPage(id: .skills, title: "Skills", systemImage: "wand.and.stars", view: { AnyView(skillsTab) }),
+            SettingsTabPage(id: .tools, title: "Tools", systemImage: "wrench.and.screwdriver", view: { AnyView(HermesToolsSettingsView(settings: settingsStore.settings)) }),
+            SettingsTabPage(id: .cronjobs, title: "Cron", systemImage: "clock.badge", view: { AnyView(HermesCronJobsSettingsView(settings: settingsStore.settings)) }),
+            SettingsTabPage(id: .usage, title: "Usage", systemImage: "chart.bar", view: { AnyView(usageTab) }),
+            SettingsTabPage(id: .platforms, title: "Platforms", systemImage: "network", view: { AnyView(platformsTab) }),
+            SettingsTabPage(id: .environment, title: "环境", systemImage: "folder", view: { AnyView(environmentTab) }),
         ]
     }
 
@@ -609,7 +649,7 @@ struct SettingsView: View {
     private var stationFleetSection: some View {
         GroupBox("Hermes Fleet") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("一个 profile 就是一台独立 Hermes。这里按实例列出模型规模、平台配置和关键文件完整度。")
+                Text("一个 profile 就是一台独立 Hermes。这里按实例列出主模型、fallback、侧任务路由、自定义端点和关键文件完整度。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -652,6 +692,7 @@ struct SettingsView: View {
                 }
 
                 activeProfileScopeBanner
+                activeMultiAIReadinessCard
 
                 HStack {
                     Button("New") {
@@ -2874,6 +2915,7 @@ struct SettingsView: View {
 
     private func refreshPlatformInstances() {
         platformInstancesCache = resolvePlatformInstances()
+        refreshStationCapabilityData()
     }
 
     private func refreshPlatformDiagnostics() {
@@ -3789,6 +3831,61 @@ struct SettingsView: View {
         }
     }
 
+    private var activeMultiAIReadinessCard: some View {
+        let summary = profileStore.snapshot.multiAI
+
+        return GroupBox("Multi-AI Readiness") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: multiAIPostureSystemImage(summary.posture))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(multiAIPostureColor(summary.posture))
+                        .frame(width: 22)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(summary.posture.label)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(summary.posture.explanation)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+                    statusBadge(multiAIOptimizationBadge(summary), color: multiAIPostureColor(summary.posture))
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    detailRowCompact("Primary", multiAIPrimaryLabel(summary))
+                    detailRowCompact("Fallback", multiAIFallbackLabel(summary))
+                    detailRowCompact("Aux", multiAIAuxiliaryLabel(summary))
+                    if summary.hasSmartRouting {
+                        detailRowCompact("Smart", multiAISmartRoutingLabel(summary))
+                    }
+                    detailRowCompact("Custom", multiAICustomProviderLabel(summary))
+                }
+
+                let explicitRoutes = explicitAuxiliaryRoutes(summary)
+                if !explicitRoutes.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Explicit auxiliary overrides")
+                            .font(.system(size: 11, weight: .semibold))
+                        ForEach(Array(explicitRoutes.prefix(4))) { route in
+                            detailRowCompact(multiAITaskTitle(route.task), multiAIRouteLabel(route))
+                        }
+                        if explicitRoutes.count > 4 {
+                            Text("+ \(explicitRoutes.count - 4) more routed side task(s)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
     private var activeProfileScopeBanner: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "scope")
@@ -3964,23 +4061,7 @@ struct SettingsView: View {
     }
 
     private var stationCapabilityCards: [HermesCapabilityCard] {
-        HermesCapabilityEvaluator.evaluate(
-            settings: settingsStore.settings,
-            gatewaySnapshot: gatewayStore.snapshot,
-            profileSnapshot: profileStore.snapshot,
-            platformInstances: platformInstancesCache,
-            memoryEntries: memoryEntries,
-            skillEntries: skillEntries
-        )
-        .sorted { lhs, rhs in
-            if lhs.readiness.rank != rhs.readiness.rank {
-                return lhs.readiness.rank > rhs.readiness.rank
-            }
-            if lhs.warningDependencyCount != rhs.warningDependencyCount {
-                return lhs.warningDependencyCount > rhs.warningDependencyCount
-            }
-            return lhs.domain.title < rhs.domain.title
-        }
+        stationCapabilityCardsCache
     }
 
     private var stationTopGapCard: HermesCapabilityCard? {
@@ -3988,10 +4069,7 @@ struct SettingsView: View {
     }
 
     private var stationCapabilityRecommendations: [HermesCapabilityRecommendation] {
-        HermesCapabilityEvaluator.recommendations(
-            from: stationCapabilityCards,
-            platformInstances: platformInstancesCache
-        )
+        stationCapabilityRecommendationsCache
     }
 
     private var stationDiagnosticsTrigger: String {
@@ -4006,6 +4084,11 @@ struct SettingsView: View {
     private var agentSelectionTrigger: String {
         let ids = gatewayStore.snapshot.agentSessions.rows.map(\.id).joined(separator: ",")
         return [agentSearchText, agentFilter.rawValue, ids].joined(separator: "|")
+    }
+
+    private var agentSearchIndexTrigger: String {
+        let ids = gatewayStore.snapshot.agentSessions.rows.map(\.id).joined(separator: ",")
+        return [settingsStore.settings.id.uuidString, ids].joined(separator: "|")
     }
 
     private var memoryFilterTrigger: String {
@@ -4038,7 +4121,7 @@ struct SettingsView: View {
     }
 
     private var profileOverviews: [HermesProfileOverview] {
-        settingsStore.profiles.map(profileOverview(for:))
+        profileOverviewsCache
     }
 
     private func profileOverview(for settings: AppSettings) -> HermesProfileOverview {
@@ -4057,6 +4140,7 @@ struct SettingsView: View {
             configuredPlatforms: configuredPlatforms,
             enabledPlatformCount: configuredPlatforms.filter(\.isEnabled).count,
             totalModelCount: totalModelCount,
+            multiAI: HermesProfileStore.loadMultiAISummary(settings: settings),
             configExists: FileManager.default.fileExists(atPath: paths.configURL.path),
             envExists: FileManager.default.fileExists(atPath: paths.envURL.path),
             soulExists: FileManager.default.fileExists(atPath: paths.soulURL.path),
@@ -4251,7 +4335,7 @@ struct SettingsView: View {
                         activePackSheet = nil
                     }
                 ],
-                onRefresh: loadCapabilityPacks,
+                onRefresh: { loadCapabilityPacks(force: true) },
                 onApplyAll: applyResearchPackSafeChanges,
                 onApplyStep: applyResearchPackStep
             )
@@ -4283,7 +4367,7 @@ struct SettingsView: View {
                         activePackSheet = nil
                     }
                 ],
-                onRefresh: loadCapabilityPacks,
+                onRefresh: { loadCapabilityPacks(force: true) },
                 onApplyAll: applyContentPackSafeChanges,
                 onApplyStep: applyContentPackStep
             )
@@ -4398,6 +4482,7 @@ struct SettingsView: View {
 
     private func stationProfileRow(_ overview: HermesProfileOverview) -> some View {
         let isActive = overview.id == settingsStore.activeProfileID
+        let summary = overview.multiAI
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -4410,6 +4495,7 @@ struct SettingsView: View {
                         .textSelection(.enabled)
                 }
                 Spacer()
+                statusBadge(summary.posture.label, color: multiAIPostureColor(summary.posture))
                 if isActive {
                     statusBadge("当前激活", color: .green)
                 } else {
@@ -4418,8 +4504,28 @@ struct SettingsView: View {
             }
 
             HStack(spacing: 8) {
+                summaryPill(title: "Primary", value: multiAIPrimaryPill(summary))
+                summaryPill(title: "Fallback", value: multiAIFallbackPill(summary))
+                summaryPill(title: "Aux", value: "\(summary.explicitAuxiliaryOverrideCount) override")
+                summaryPill(title: "Custom", value: multiAICustomPill(summary))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                detailRowCompact("Model", multiAIPrimaryLabel(summary))
+                if summary.hasFallback {
+                    detailRowCompact("Backup", multiAIFallbackLabel(summary))
+                }
+                if summary.explicitAuxiliaryOverrideCount > 0 || summary.hasSmartRouting {
+                    detailRowCompact("Routing", multiAIAuxiliaryLabel(summary))
+                }
+                if summary.usesCustomProviders {
+                    detailRowCompact("Endpoint", multiAICustomProviderLabel(summary))
+                }
+            }
+
+            HStack(spacing: 8) {
                 summaryPill(title: "Platforms", value: "\(overview.enabledPlatformCount)/\(overview.configuredPlatforms.count)")
-                summaryPill(title: "Providers", value: "\(overview.settings.modelProviders.count)")
+                summaryPill(title: "Saved APIs", value: "\(overview.settings.modelProviders.count)")
                 summaryPill(title: "Models", value: "\(overview.totalModelCount)")
                 summaryPill(title: "Runtime", value: overview.runtimeExists ? "present" : "missing")
             }
@@ -4450,6 +4556,172 @@ struct SettingsView: View {
         .padding(12)
         .background(isActive ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.05))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func multiAIPostureColor(_ posture: HermesMultiAISummary.Posture) -> Color {
+        switch posture {
+        case .roleIsolated:
+            return .secondary
+        case .reliabilityReady:
+            return .orange
+        case .taskRouted:
+            return .blue
+        case .customInfra:
+            return .purple
+        case .multiAIOptimized:
+            return .green
+        }
+    }
+
+    private func multiAIPostureSystemImage(_ posture: HermesMultiAISummary.Posture) -> String {
+        switch posture {
+        case .roleIsolated:
+            return "person.crop.circle"
+        case .reliabilityReady:
+            return "shield.lefthalf.filled"
+        case .taskRouted:
+            return "arrow.triangle.branch"
+        case .customInfra:
+            return "network"
+        case .multiAIOptimized:
+            return "point.3.connected.trianglepath.dotted"
+        }
+    }
+
+    private func multiAIPrimaryPill(_ summary: HermesMultiAISummary) -> String {
+        let provider = summary.primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !provider.isEmpty {
+            return provider
+        }
+        return summary.primaryModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "unset" : "model only"
+    }
+
+    private func multiAIFallbackPill(_ summary: HermesMultiAISummary) -> String {
+        if summary.fallbackIsResolved {
+            return "ready"
+        }
+        if summary.hasFallback {
+            return "partial"
+        }
+        return "none"
+    }
+
+    private func multiAIOptimizationBadge(_ summary: HermesMultiAISummary) -> String {
+        switch summary.posture {
+        case .roleIsolated:
+            return "profile only"
+        case .reliabilityReady:
+            return summary.fallbackIsResolved ? "resilient" : "fallback partial"
+        case .taskRouted:
+            return "cost/latency"
+        case .customInfra:
+            return "endpoint-aware"
+        case .multiAIOptimized:
+            return "production leaning"
+        }
+    }
+
+    private func multiAIPrimaryLabel(_ summary: HermesMultiAISummary) -> String {
+        let provider = summary.primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = summary.primaryModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty && model.isEmpty {
+            return "未配置主 provider/model"
+        }
+        if provider.isEmpty {
+            return model
+        }
+        if model.isEmpty {
+            return "\(provider) · model unset"
+        }
+        return "\(provider) · \(model)"
+    }
+
+    private func multiAIFallbackLabel(_ summary: HermesMultiAISummary) -> String {
+        guard summary.hasFallback else {
+            return "未配置 fallback_model"
+        }
+        let provider = summary.fallbackProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = summary.fallbackModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty {
+            return "\(model) · provider unset"
+        }
+        if model.isEmpty {
+            return "\(provider) · model unset"
+        }
+        return "\(provider) · \(model)"
+    }
+
+    private func multiAIAuxiliaryLabel(_ summary: HermesMultiAISummary) -> String {
+        var parts: [String] = ["\(summary.explicitAuxiliaryOverrideCount) explicit auxiliary override(s)"]
+        if summary.hasSmartRouting {
+            parts.append("smart routing")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func multiAISmartRoutingLabel(_ summary: HermesMultiAISummary) -> String {
+        let provider = summary.smartRoutingTargetProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = summary.smartRoutingTargetModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty {
+            return model
+        }
+        return "\(provider) · \(model)"
+    }
+
+    private func multiAICustomProviderLabel(_ summary: HermesMultiAISummary) -> String {
+        guard summary.usesCustomProviders else {
+            return "未使用 custom_providers / 自定义端点"
+        }
+        var parts: [String] = []
+        if !summary.customProviderNames.isEmpty {
+            parts.append("custom_providers: \(summary.customProviderNames.joined(separator: ", "))")
+        }
+        if summary.primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "custom" {
+            parts.append("model.provider=custom")
+        }
+        let baseURL = summary.primaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !baseURL.isEmpty {
+            parts.append("model.base_url=\(baseURL)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func multiAICustomPill(_ summary: HermesMultiAISummary) -> String {
+        if summary.customProviderCount > 0 {
+            return "\(summary.customProviderCount) named"
+        }
+        if summary.usesCustomPrimaryEndpoint {
+            return "endpoint"
+        }
+        return "none"
+    }
+
+    private func explicitAuxiliaryRoutes(_ summary: HermesMultiAISummary) -> [HermesMultiAISummary.AuxiliaryRoute] {
+        summary.auxiliaryRoutes
+            .filter(\.hasExplicitOverride)
+            .sorted { $0.task < $1.task }
+    }
+
+    private func multiAITaskTitle(_ task: String) -> String {
+        task
+            .split(separator: "_")
+            .map { $0.capitalized }
+            .joined(separator: " ")
+    }
+
+    private func multiAIRouteLabel(_ route: HermesMultiAISummary.AuxiliaryRoute) -> String {
+        let provider = route.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = route.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty && model.isEmpty {
+            return "inherits main"
+        }
+        if provider.isEmpty {
+            return model
+        }
+        if model.isEmpty {
+            return provider
+        }
+        return "\(provider) · \(model)"
     }
 
     private func stationPlatformStatusText(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String {
@@ -4910,25 +5182,41 @@ struct SettingsView: View {
         }
     }
 
-    private func loadCapabilityPacks() {
+    private func loadCapabilityPacks(force: Bool = false) {
+        guard force || selectedTab == .station || activePackSheet != nil else { return }
+
         let settingsID = settingsStore.settings.id
         let currentSettings = settingsStore.settings
         let currentSkills = skillEntries
         let currentDoctor = gatewayStore.snapshot.doctorReport
+        let signature = capabilityPacksInputSignature(
+            settings: currentSettings,
+            skills: currentSkills,
+            doctorReport: currentDoctor
+        )
 
+        guard force || capabilityPacksSignature != signature else { return }
+        capabilityPacksSignature = signature
+
+        capabilityPacksTask?.cancel()
         isLoadingPacks = true
 
-        Task {
+        capabilityPacksTask = Task(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+
             let researchSnapshot = await HermesResearchPackPlanner.load(
                 settings: currentSettings,
                 skillEntries: currentSkills,
                 doctorReport: currentDoctor
             )
+            guard !Task.isCancelled else { return }
             let contentSnapshot = await HermesContentPackPlanner.load(
                 settings: currentSettings,
                 skillEntries: currentSkills,
                 doctorReport: currentDoctor
             )
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard settingsStore.settings.id == settingsID else { return }
                 researchPackSnapshot = researchSnapshot
@@ -4936,6 +5224,26 @@ struct SettingsView: View {
                 isLoadingPacks = false
             }
         }
+    }
+
+    private func capabilityPacksInputSignature(
+        settings: AppSettings,
+        skills: [SkillCatalogEntry],
+        doctorReport: HermesDoctorReport?
+    ) -> String {
+        let skillState = skills
+            .map { "\($0.identifier):\($0.isEnabled):\($0.hash ?? "")" }
+            .sorted()
+            .joined(separator: ",")
+        let doctorState = doctorReport.map { "\($0.status.rawValue):\($0.ranAt.timeIntervalSinceReferenceDate)" } ?? "no-doctor"
+        return [
+            settings.id.uuidString,
+            settings.profileName,
+            settings.projectRootPath,
+            settings.launcherPath,
+            skillState,
+            doctorState
+        ].joined(separator: "|")
     }
 
     private func applyResearchPackSafeChanges() {
@@ -5266,46 +5574,15 @@ struct SettingsView: View {
     }
 
     private var memorySourceOptions: [String] {
-        Array(Set(memoryEntries.map(\.source))).sorted()
+        memorySourceOptionsCache
     }
 
     private var filteredMemoryEntries: [MemoryCatalogEntry] {
-        let sourceFiltered = memoryEntries.filter { entry in
-            let matchesSource = memorySourceFilter == "All" || entry.source == memorySourceFilter
-            return matchesSource
-        }
-
-        let query = memorySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return sourceFiltered }
-
-        return FuzzySearch.ranked(sourceFiltered, query: query) { entry in
-            [entry.title, entry.preview, entry.source, entry.body]
-        }
+        filteredMemoryEntriesCache
     }
 
     private var filteredSkillEntries: [SkillCatalogEntry] {
-        skillEntries.filter { skill in
-            let matchesFilter: Bool
-            switch skillFilter {
-            case .all:
-                matchesFilter = true
-            case .enabled:
-                matchesFilter = skill.isEnabled
-            case .disabled:
-                matchesFilter = !skill.isEnabled
-            }
-            guard matchesFilter else { return false }
-
-            let query = skillSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else { return true }
-
-            let needle = query.lowercased()
-            return skill.name.lowercased().contains(needle)
-                || skill.description.lowercased().contains(needle)
-                || skill.identifier.lowercased().contains(needle)
-                || skill.categoryPath.lowercased().contains(needle)
-                || skill.tags.contains(where: { $0.lowercased().contains(needle) })
-        }
+        filteredSkillEntriesCache
     }
 
     private var enabledSkillCount: Int {
@@ -5586,34 +5863,15 @@ struct SettingsView: View {
     }
 
     private var filteredAgents: [AgentSessionRow] {
-        let baseRows = gatewayStore.snapshot.agentSessions.rows.filter { agent in
-            let matchesFilter: Bool
-            switch agentFilter {
-            case .all:
-                matchesFilter = true
-            case .running:
-                matchesFilter = agent.isActive
-            case .completed:
-                matchesFilter = !agent.isActive
-            }
-
-            return matchesFilter
-        }
-
-        let query = agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return baseRows }
-
-        return FuzzySearch.ranked(baseRows, query: query) { agent in
-            agentSearchFields(agent)
-        }
+        filteredAgentsCache
     }
 
     private var filteredBoundAgents: [AgentSessionRow] {
-        filteredAgents.filter { bindingEntry(for: $0) != nil }
+        filteredBoundAgentsCache
     }
 
     private var filteredUnboundAgents: [AgentSessionRow] {
-        filteredAgents.filter { bindingEntry(for: $0) == nil }
+        filteredUnboundAgentsCache
     }
 
     private var selectedAgent: AgentSessionRow? {
@@ -6246,17 +6504,47 @@ struct SettingsView: View {
         }
     }
 
+    private func loadSelectedTabData(force: Bool = false) {
+        switch selectedTab {
+        case .station:
+            refreshStationCapabilityData(force: true)
+            reloadKnowledgeCatalogs()
+            if !skillEntries.isEmpty {
+                loadCapabilityPacks(force: force)
+            }
+        case .general:
+            refreshProfileOverviews(force: true)
+        case .sessions:
+            refreshAgentDerivedState(force: true)
+            reloadAgentSearchIndex(force: force)
+        case .memory:
+            refreshMemoryDerivedState(force: true)
+            reloadMemoryEntries()
+        case .skills:
+            refreshSkillDerivedState(force: true)
+            reloadSkillEntries()
+        default:
+            break
+        }
+    }
+
     private func reloadKnowledgeCatalogs() {
         reloadMemoryEntries()
         reloadSkillEntries()
     }
 
-    private func reloadAgentSearchIndex() {
+    private func reloadAgentSearchIndex(force: Bool = false) {
+        guard force || selectedTab == .sessions else {
+            isLoadingAgentSearchIndex = false
+            return
+        }
+
         let settingsID = settingsStore.settings.id
         let agents = gatewayStore.snapshot.agentSessions.rows
         let agentIDs = agents.map(\.id)
         let currentIDSet = Set(agentIDs)
 
+        agentSearchIndexTask?.cancel()
         agentTranscriptSearchTextByID = agentTranscriptSearchTextByID.filter { currentIDSet.contains($0.key) }
 
         guard !agents.isEmpty else {
@@ -6267,10 +6555,14 @@ struct SettingsView: View {
 
         isLoadingAgentSearchIndex = true
 
-        Task(priority: .utility) {
+        agentSearchIndexTask = Task(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+
             var index: [String: String] = [:]
 
             for agent in agents {
+                guard !Task.isCancelled else { return }
                 guard let transcript = SessionTranscriptLoader.load(from: agent.transcriptURL) else {
                     continue
                 }
@@ -6286,7 +6578,7 @@ struct SettingsView: View {
 
                 agentTranscriptSearchTextByID = index
                 isLoadingAgentSearchIndex = false
-                syncAgentSelection()
+                refreshAgentDerivedState(force: true)
             }
         }
     }
@@ -6294,15 +6586,18 @@ struct SettingsView: View {
     private func reloadMemoryEntries() {
         let settingsID = settingsStore.settings.id
         let hermesHome = HermesPaths(settings: settingsStore.settings).hermesHome
+        memoryReloadTask?.cancel()
         isLoadingMemoryEntries = true
 
-        Task(priority: .utility) {
+        memoryReloadTask = Task(priority: .utility) {
             let entries = HermesKnowledgeCatalog.loadMemoryEntries(from: hermesHome)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard settingsStore.settings.id == settingsID else { return }
                 memoryEntries = entries
                 isLoadingMemoryEntries = false
-                syncMemorySelection()
+                refreshMemoryDerivedState(force: true)
+                refreshStationCapabilityData()
             }
         }
     }
@@ -6310,17 +6605,130 @@ struct SettingsView: View {
     private func reloadSkillEntries() {
         let settingsID = settingsStore.settings.id
         let hermesHome = HermesPaths(settings: settingsStore.settings).hermesHome
+        skillReloadTask?.cancel()
         isLoadingSkillEntries = true
 
-        Task(priority: .utility) {
+        skillReloadTask = Task(priority: .utility) {
             let entries = HermesKnowledgeCatalog.loadSkills(from: hermesHome)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard settingsStore.settings.id == settingsID else { return }
                 skillEntries = entries
                 isLoadingSkillEntries = false
-                syncSkillSelection()
+                refreshSkillDerivedState(force: true)
+                refreshStationCapabilityData()
+                loadCapabilityPacks()
             }
         }
+    }
+
+    private func refreshStationCapabilityData(force: Bool = false) {
+        guard force || selectedTab == .station || activePackSheet != nil else { return }
+
+        let cards = HermesCapabilityEvaluator.evaluate(
+            settings: settingsStore.settings,
+            gatewaySnapshot: gatewayStore.snapshot,
+            profileSnapshot: profileStore.snapshot,
+            platformInstances: platformInstancesCache,
+            memoryEntries: memoryEntries,
+            skillEntries: skillEntries
+        )
+        .sorted { lhs, rhs in
+            if lhs.readiness.rank != rhs.readiness.rank {
+                return lhs.readiness.rank > rhs.readiness.rank
+            }
+            if lhs.warningDependencyCount != rhs.warningDependencyCount {
+                return lhs.warningDependencyCount > rhs.warningDependencyCount
+            }
+            return lhs.domain.title < rhs.domain.title
+        }
+
+        stationCapabilityCardsCache = cards
+        stationCapabilityRecommendationsCache = HermesCapabilityEvaluator.recommendations(
+            from: cards,
+            platformInstances: platformInstancesCache
+        )
+    }
+
+    private func refreshProfileOverviews(force: Bool = false) {
+        guard force || selectedTab == .general else { return }
+        profileOverviewsCache = settingsStore.profiles.map(profileOverview(for:))
+    }
+
+    private func refreshMemoryDerivedState(force: Bool = false) {
+        guard force || selectedTab == .memory else { return }
+
+        memorySourceOptionsCache = Array(Set(memoryEntries.map(\.source))).sorted()
+
+        let sourceFiltered = memoryEntries.filter { entry in
+            memorySourceFilter == "All" || entry.source == memorySourceFilter
+        }
+        let query = memorySearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if query.isEmpty {
+            filteredMemoryEntriesCache = sourceFiltered
+        } else {
+            filteredMemoryEntriesCache = FuzzySearch.ranked(sourceFiltered, query: query) { entry in
+                [entry.title, entry.preview, entry.source, entry.body]
+            }
+        }
+
+        syncMemorySelection()
+    }
+
+    private func refreshSkillDerivedState(force: Bool = false) {
+        guard force || selectedTab == .skills else { return }
+
+        let query = skillSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        filteredSkillEntriesCache = skillEntries.filter { skill in
+            let matchesFilter: Bool
+            switch skillFilter {
+            case .all:
+                matchesFilter = true
+            case .enabled:
+                matchesFilter = skill.isEnabled
+            case .disabled:
+                matchesFilter = !skill.isEnabled
+            }
+            guard matchesFilter else { return false }
+            guard !query.isEmpty else { return true }
+
+            return skill.name.lowercased().contains(query)
+                || skill.description.lowercased().contains(query)
+                || skill.identifier.lowercased().contains(query)
+                || skill.categoryPath.lowercased().contains(query)
+                || skill.tags.contains(where: { $0.lowercased().contains(query) })
+        }
+
+        syncSkillSelection()
+    }
+
+    private func refreshAgentDerivedState(force: Bool = false) {
+        guard force || selectedTab == .sessions else { return }
+
+        let filtered = gatewayStore.snapshot.agentSessions.rows.filter { agent in
+            switch agentFilter {
+            case .all:
+                return true
+            case .running:
+                return agent.isActive
+            case .completed:
+                return !agent.isActive
+            }
+        }
+        let query = agentSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if query.isEmpty {
+            filteredAgentsCache = filtered
+        } else {
+            filteredAgentsCache = FuzzySearch.ranked(filtered, query: query) { agent in
+                agentSearchFields(agent)
+            }
+        }
+
+        filteredBoundAgentsCache = filteredAgentsCache.filter { bindingEntry(for: $0) != nil }
+        filteredUnboundAgentsCache = filteredAgentsCache.filter { bindingEntry(for: $0) == nil }
+        syncAgentSelection()
     }
 
     private func syncMemorySelection() {

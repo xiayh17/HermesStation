@@ -13,8 +13,14 @@ final class GatewayStore: ObservableObject {
 
     private var timer: Timer?
     private var refreshTask: Task<Void, Never>?
-    private var cancellables: Set<AnyCancellable> = []
+    private var isRefreshing = false
+    private var pendingRefresh = false
+    private var settingsCancellable: AnyCancellable?
+    private var updaterStateCancellable: AnyCancellable?
     nonisolated(unsafe) private static var lastAutoRestartDate: Date?
+    nonisolated(unsafe) private static var releaseInfoCache: (key: String, loadedAt: Date, info: HermesReleaseInfo)?
+    nonisolated(unsafe) private static var endpointTransparencyCache: (key: String, snapshot: EndpointTransparencySnapshot?)?
+    nonisolated(unsafe) private static var aliasScriptsCache: (key: String, aliases: [HermesAliasScript])?
 
     init(settingsStore: SettingsStore, profileStore: HermesProfileStore) {
         self.settingsStore = settingsStore
@@ -23,41 +29,61 @@ final class GatewayStore: ObservableObject {
         bindUpdater()
         refresh()
         configureTimer()
-        settingsStore.$settings
+        settingsCancellable = settingsStore.$settings
             .sink { [weak self] _ in
                 self?.updater = HermesUpdater(settings: settingsStore.settings)
                 self?.bindUpdater()
                 self?.configureTimer()
                 self?.refresh()
             }
-            .store(in: &cancellables)
     }
 
     private func bindUpdater() {
-        updater.objectWillChange
+        updaterStateCancellable?.cancel()
+        updaterStateCancellable = updater.$state
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
-            .store(in: &cancellables)
     }
 
     func refresh() {
+        guard !isRefreshing else {
+            pendingRefresh = true
+            return
+        }
+
         let previousOutput = snapshot.lastCommandOutput
         let previousDoctorReport = snapshot.doctorReport
         let settings = settingsStore.settings
+        let settingsID = settings.id
 
-        refreshTask?.cancel()
+        isRefreshing = true
         refreshTask = Task(priority: .utility) { [weak self] in
             let snapshot = await Self.makeSnapshot(
                 settings: settings,
                 previousOutput: previousOutput,
                 previousDoctorReport: previousDoctorReport
             )
-            guard !Task.isCancelled else { return }
             await MainActor.run {
-                self?.snapshot = snapshot
-                self?.performAutoRestartIfNeeded()
+                self?.completeRefreshCycle(settingsID: settingsID, snapshot: Task.isCancelled ? nil : snapshot)
             }
+        }
+    }
+
+    private func completeRefreshCycle(settingsID: UUID, snapshot: GatewaySnapshot?) {
+        if let snapshot, settingsStore.settings.id == settingsID {
+            self.snapshot = snapshot
+            performAutoRestartIfNeeded()
+        } else if settingsStore.settings.id != settingsID {
+            pendingRefresh = true
+        }
+
+        refreshTask = nil
+        isRefreshing = false
+
+        if pendingRefresh {
+            pendingRefresh = false
+            refresh()
         }
     }
 
@@ -579,11 +605,11 @@ final class GatewayStore: ObservableObject {
     ) async -> GatewaySnapshot {
         let paths = HermesPaths(settings: settings)
         let plistExists = FileManager.default.fileExists(atPath: paths.launchAgentPlist.path)
-        let launchctlLoaded = await readLaunchdLoaded(label: paths.launchAgentLabel)
-        let launchdPID = await readLaunchdPID(label: paths.launchAgentLabel)
+        async let launchctlLoaded = readLaunchdLoaded(label: paths.launchAgentLabel)
+        async let launchdPID = readLaunchdPID(label: paths.launchAgentLabel)
+        async let releaseInfo = loadReleaseInfo(settings: settings)
         let runtime = readRuntimeStatus(at: paths.gatewayState)
         let pidFilePID = readGatewayPID(at: paths.gatewayPID)
-        let gatewayProcesses = await readGatewayProcesses(settings: settings, launchdPID: launchdPID)
         let endpointTransparency = loadEndpointTransparency(paths: paths)
         let agentSessions = SQLiteSessionStore.loadAgents(from: paths.stateDB, paths: paths)
         let sessionBindings = SessionBindingStore.load(from: paths.sessionBindingsURL)
@@ -592,6 +618,8 @@ final class GatewayStore: ObservableObject {
             bindings: sessionBindings
         )
         let usage = SQLiteSessionStore.loadUsage(from: paths.stateDB)
+        let resolvedLaunchdPID = await launchdPID
+        let gatewayProcesses = await readGatewayProcesses(settings: settings, launchdPID: resolvedLaunchdPID)
         let sessions = SessionSummary(
             totalCount: agentSessions.totalCount,
             recent: agentSessions.rows.prefix(5).map {
@@ -601,7 +629,7 @@ final class GatewayStore: ObservableObject {
 
         let duplicateGatewayPIDs = gatewayProcesses.map(\.id)
         let authoritativeGatewayPID = resolveAuthoritativeGatewayPID(
-            launchdPID: launchdPID,
+            launchdPID: resolvedLaunchdPID,
             liveGatewayPIDs: duplicateGatewayPIDs,
             pidFilePID: pidFilePID
         )
@@ -631,7 +659,7 @@ final class GatewayStore: ObservableObject {
             } else {
                 serviceStatus = .running
             }
-        } else if launchctlLoaded {
+        } else if await launchctlLoaded {
             serviceStatus = .degraded
         } else if plistExists {
             serviceStatus = .stopped
@@ -648,14 +676,13 @@ final class GatewayStore: ObservableObject {
             }
         }
 
-        let releaseInfo = await loadReleaseInfo(settings: settings)
         let aliases = loadAliasScripts(settings: settings)
         let profileAlignment = loadProfileAlignment(settings: settings, paths: paths)
         let doctorReport = previousDoctorReport?.profileName == settings.profileName ? previousDoctorReport : nil
 
         return GatewaySnapshot(
             serviceInstalled: plistExists,
-            serviceLoaded: launchctlLoaded,
+            serviceLoaded: await launchctlLoaded,
             serviceStatus: serviceStatus,
             runtime: runtime,
             authoritativeGatewayPID: authoritativeGatewayPID,
@@ -665,7 +692,7 @@ final class GatewayStore: ObservableObject {
             duplicateGatewayPIDs: enrichedProcesses.map(\.id),
             gatewayProcesses: enrichedProcesses,
             endpointTransparency: endpointTransparency,
-            releaseInfo: releaseInfo,
+            releaseInfo: await releaseInfo,
             aliases: aliases,
             profileAlignment: profileAlignment,
             doctorReport: doctorReport,
@@ -691,9 +718,17 @@ final class GatewayStore: ObservableObject {
     }
 
     nonisolated private static func loadReleaseInfo(settings: AppSettings) async -> HermesReleaseInfo {
+        let cacheKey = releaseInfoCacheKey(settings: settings)
+        if let cached = releaseInfoCache,
+           cached.key == cacheKey,
+           Date().timeIntervalSince(cached.loadedAt) < 300 {
+            return cached.info
+        }
+
         let current = await readInstalledHermesVersion(settings: settings)
         let (release, error) = await fetchLatestHermesRelease()
         let global = await resolveGlobalHermes(settings: settings)
+        let info: HermesReleaseInfo
 
         if let release = release {
             let currentTag = extractTag(from: current)
@@ -702,7 +737,7 @@ final class GatewayStore: ObservableObject {
                 guard let ct = currentTag else { return false }
                 return ct != latestTag
             }()
-            return HermesReleaseInfo(
+            info = HermesReleaseInfo(
                 currentVersion: current,
                 currentTag: currentTag,
                 latestVersion: release.name ?? release.tagName,
@@ -718,7 +753,7 @@ final class GatewayStore: ObservableObject {
                 fetchError: nil
             )
         } else {
-            return HermesReleaseInfo(
+            info = HermesReleaseInfo(
                 currentVersion: current,
                 currentTag: extractTag(from: current),
                 latestVersion: nil,
@@ -734,6 +769,17 @@ final class GatewayStore: ObservableObject {
                 fetchError: error
             )
         }
+
+        releaseInfoCache = (key: cacheKey, loadedAt: Date(), info: info)
+        return info
+    }
+
+    nonisolated private static func releaseInfoCacheKey(settings: AppSettings) -> String {
+        [
+            settings.profileName,
+            settings.projectRootPath,
+            settings.launcherPath
+        ].joined(separator: "|")
     }
 
     nonisolated private static func resolveGlobalHermes(settings: AppSettings) async -> (path: String?, target: String?, version: String?, isMatching: Bool) {
@@ -758,12 +804,20 @@ final class GatewayStore: ObservableObject {
 
     nonisolated private static func loadAliasScripts(settings: AppSettings) -> [HermesAliasScript] {
         let wrapperDir = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin")
+        let cacheKey = [
+            settings.profileName,
+            settings.launcherPath,
+            fileSignature(for: wrapperDir)
+        ].joined(separator: "|")
+        if let cached = aliasScriptsCache, cached.key == cacheKey {
+            return cached.aliases
+        }
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: wrapperDir.path) else {
             return []
         }
         let profilePattern = "-p \(settings.profileName)"
         let launcherPattern = settings.launcherPath
-        return entries.compactMap { name in
+        let aliases = entries.compactMap { name -> HermesAliasScript? in
             let filePath = wrapperDir.appending(path: name).path
             guard FileManager.default.isExecutableFile(atPath: filePath),
                   let data = FileManager.default.contents(atPath: filePath),
@@ -780,6 +834,8 @@ final class GatewayStore: ObservableObject {
             )
         }
         .sorted { $0.name < $1.name }
+        aliasScriptsCache = (key: cacheKey, aliases: aliases)
+        return aliases
     }
 
     func createAlias(name: String) {
@@ -873,13 +929,27 @@ final class GatewayStore: ObservableObject {
     }
 
     nonisolated private static func loadEndpointTransparency(paths: HermesPaths) -> EndpointTransparencySnapshot? {
+        let cacheKey = [
+            fileSignature(for: paths.configURL),
+            fileSignature(for: paths.envURL),
+            fileSignature(for: paths.authStore),
+            fileSignature(for: paths.latestRequestDumpURL())
+        ].joined(separator: "|")
+        if let cached = endpointTransparencyCache, cached.key == cacheKey {
+            return cached.snapshot
+        }
+
         let configValues = HermesProfileStore.parseConfigValues(from: paths.configURL)
         let envValues = HermesProfileStore.parseEnvValues(from: paths.envURL)
         let provider = configValues["model.provider"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let model = configValues["model.default"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? configValues["model.model"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? configValues["model.name"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? ""
-        guard !provider.isEmpty || !model.isEmpty else { return nil }
+        guard !provider.isEmpty || !model.isEmpty else {
+            endpointTransparencyCache = (key: cacheKey, snapshot: nil)
+            return nil
+        }
 
         let descriptor = HermesProviderDescriptor.resolve(provider)
         let configBaseURL = normalizedOptionalURL(configValues["model.base_url"])
@@ -935,7 +1005,7 @@ final class GatewayStore: ObservableObject {
             ),
         ]
 
-        return EndpointTransparencySnapshot(
+        let snapshot = EndpointTransparencySnapshot(
             provider: provider,
             model: model,
             configBaseURL: configBaseURL,
@@ -946,6 +1016,19 @@ final class GatewayStore: ObservableObject {
             sourceRows: sourceRows,
             isThirdPartyAnthropicRoute: isThirdPartyAnthropicRoute
         )
+        endpointTransparencyCache = (key: cacheKey, snapshot: snapshot)
+        return snapshot
+    }
+
+    nonisolated private static func fileSignature(for url: URL?) -> String {
+        guard let url else { return "nil" }
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: url.path) else {
+            return "\(url.path)|missing"
+        }
+        let modifiedAt = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        return "\(url.path)|\(modifiedAt)|\(size)"
     }
 
     nonisolated private static func loadCredentialPoolEntries(from url: URL, provider: String) -> [CredentialPoolEntrySnapshot] {

@@ -1,6 +1,12 @@
 import Foundation
 import SQLite3
 
+private struct SQLiteFileSignature: Equatable {
+    let path: String
+    let modifiedAt: TimeInterval
+    let size: UInt64
+}
+
 struct SessionRow: Identifiable {
     let id: String
     let title: String
@@ -125,6 +131,10 @@ private enum UsageBucketGranularity {
 }
 
 enum SQLiteSessionStore {
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var cachedAgents: (key: String, summary: AgentSessionSummary)?
+    nonisolated(unsafe) private static var cachedUsage: (signature: SQLiteFileSignature, summary: ModelUsageSummary)?
+
     static func load(from dbURL: URL, paths: HermesPaths) -> SessionSummary {
         let agents = loadAgents(from: dbURL, paths: paths)
         let recent = agents.rows.prefix(5).map {
@@ -137,6 +147,22 @@ enum SQLiteSessionStore {
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             return .empty
         }
+        guard let signature = databaseSignature(for: dbURL) else {
+            return .empty
+        }
+        let cacheKey = [
+            signature.path,
+            String(signature.modifiedAt),
+            String(signature.size),
+            paths.sessionsDir.path
+        ].joined(separator: "|")
+
+        cacheLock.lock()
+        if let cachedAgents, cachedAgents.key == cacheKey {
+            cacheLock.unlock()
+            return cachedAgents.summary
+        }
+        cacheLock.unlock()
 
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -146,13 +172,29 @@ enum SQLiteSessionStore {
 
         let rows = queryAgents(db, paths: paths)
         let activeCount = rows.filter(\.isActive).count
-        return AgentSessionSummary(totalCount: rows.count, activeCount: activeCount, rows: rows)
+        let summary = AgentSessionSummary(totalCount: rows.count, activeCount: activeCount, rows: rows)
+
+        cacheLock.lock()
+        cachedAgents = (key: cacheKey, summary: summary)
+        cacheLock.unlock()
+
+        return summary
     }
 
     static func loadUsage(from dbURL: URL) -> ModelUsageSummary {
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             return .empty
         }
+        guard let signature = databaseSignature(for: dbURL) else {
+            return .empty
+        }
+
+        cacheLock.lock()
+        if let cachedUsage, cachedUsage.signature == signature {
+            cacheLock.unlock()
+            return cachedUsage.summary
+        }
+        cacheLock.unlock()
 
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -173,7 +215,7 @@ enum SQLiteSessionStore {
         let last7DayBuckets = queryUsageBuckets(db, cutoff: last7Cutoff, granularity: .daily)
         let allTimeBuckets = queryUsageBuckets(db, cutoff: nil, granularity: .weekly)
 
-        return ModelUsageSummary(
+        let summary = ModelUsageSummary(
             last24Hours: last24Hours,
             last7Days: last7Days,
             allTime: allTime,
@@ -184,6 +226,21 @@ enum SQLiteSessionStore {
             last7DayBuckets: last7DayBuckets,
             allTimeBuckets: allTimeBuckets
         )
+
+        cacheLock.lock()
+        cachedUsage = (signature: signature, summary: summary)
+        cacheLock.unlock()
+
+        return summary
+    }
+
+    private static func databaseSignature(for url: URL) -> SQLiteFileSignature? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        let modifiedAt = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        return SQLiteFileSignature(path: url.path, modifiedAt: modifiedAt, size: size)
     }
 
     private static func queryAgents(_ db: OpaquePointer, paths: HermesPaths) -> [AgentSessionRow] {

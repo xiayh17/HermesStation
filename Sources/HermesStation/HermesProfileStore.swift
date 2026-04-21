@@ -128,6 +128,7 @@ struct HermesProfileSnapshot: Equatable {
     let draft: HermesProfileDraft
     let providerDescriptor: HermesProviderDescriptor?
     let routing: HermesRoutingSummary
+    let multiAI: HermesMultiAISummary
     let notes: [String]
 
     static func empty(settings: AppSettings) -> HermesProfileSnapshot {
@@ -139,6 +140,7 @@ struct HermesProfileSnapshot: Equatable {
             draft: .empty,
             providerDescriptor: nil,
             routing: .empty,
+            multiAI: .empty,
             notes: []
         )
     }
@@ -172,6 +174,129 @@ struct HermesRoutingSummary: Equatable {
         smartRoutingMaxSimpleChars: 160,
         smartRoutingMaxSimpleWords: 28
     )
+}
+
+struct HermesMultiAISummary: Equatable {
+    struct AuxiliaryRoute: Equatable, Identifiable {
+        let id: String
+        let task: String
+        let provider: String
+        let model: String
+
+        var hasExplicitOverride: Bool {
+            let normalizedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return normalizedProvider != "main" && normalizedProvider != "auto" && !normalizedProvider.isEmpty
+                || !normalizedModel.isEmpty
+        }
+    }
+
+    enum Posture: String, Equatable {
+        case roleIsolated
+        case reliabilityReady
+        case taskRouted
+        case customInfra
+        case multiAIOptimized
+
+        var label: String {
+            switch self {
+            case .roleIsolated: return "Role-isolated"
+            case .reliabilityReady: return "Fallback configured"
+            case .taskRouted: return "Task-routed"
+            case .customInfra: return "Custom infra"
+            case .multiAIOptimized: return "Multi-AI optimized"
+            }
+        }
+
+        var explanation: String {
+            switch self {
+            case .roleIsolated:
+                return "这个 profile 主要做角色隔离，还没有明显启用容灾或多模型路由。"
+            case .reliabilityReady:
+                return "主模型之外检测到 fallback 配置；如果 provider/model 任一缺失，下面会标记为 partial。"
+            case .taskRouted:
+                return "已经把部分侧任务显式路由到其它 provider/model，重点在成本或延迟优化。"
+            case .customInfra:
+                return "这套 profile 依赖自定义端点或命名自定义 provider，更像自建 AI 基础设施。"
+            case .multiAIOptimized:
+                return "主模型、fallback、侧任务路由和基础设施策略已经形成组合优化。"
+            }
+        }
+    }
+
+    let primaryProvider: String
+    let primaryModel: String
+    let primaryBaseURL: String
+    let fallbackProvider: String
+    let fallbackModel: String
+    let auxiliaryRoutes: [AuxiliaryRoute]
+    let customProviderNames: [String]
+    let smartRoutingEnabled: Bool
+    let smartRoutingTargetProvider: String
+    let smartRoutingTargetModel: String
+
+    static let empty = HermesMultiAISummary(
+        primaryProvider: "",
+        primaryModel: "",
+        primaryBaseURL: "",
+        fallbackProvider: "",
+        fallbackModel: "",
+        auxiliaryRoutes: [],
+        customProviderNames: [],
+        smartRoutingEnabled: false,
+        smartRoutingTargetProvider: "",
+        smartRoutingTargetModel: ""
+    )
+
+    var hasFallback: Bool {
+        !fallbackProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !fallbackModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var fallbackIsResolved: Bool {
+        !fallbackProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !fallbackModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var explicitAuxiliaryOverrideCount: Int {
+        auxiliaryRoutes.filter(\.hasExplicitOverride).count
+    }
+
+    var customProviderCount: Int {
+        customProviderNames.count
+    }
+
+    var usesCustomProviders: Bool {
+        customProviderCount > 0 || usesCustomPrimaryEndpoint
+    }
+
+    var usesCustomPrimaryEndpoint: Bool {
+        let provider = primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let baseURL = primaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return provider == "custom" || !baseURL.isEmpty
+    }
+
+    var hasSmartRouting: Bool {
+        smartRoutingEnabled
+            && !smartRoutingTargetModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var posture: Posture {
+        let hasRouting = explicitAuxiliaryOverrideCount > 0 || hasSmartRouting
+        if (hasFallback && hasRouting) || (hasRouting && usesCustomProviders) || (hasFallback && usesCustomProviders) {
+            return .multiAIOptimized
+        }
+        if usesCustomProviders {
+            return .customInfra
+        }
+        if hasRouting {
+            return .taskRouted
+        }
+        if hasFallback {
+            return .reliabilityReady
+        }
+        return .roleIsolated
+    }
 }
 
 @MainActor
@@ -671,6 +796,13 @@ final class HermesProfileStore: ObservableObject {
         }
     }
 
+    nonisolated static func loadMultiAISummary(settings: AppSettings) -> HermesMultiAISummary {
+        let paths = HermesPaths(settings: settings)
+        let configValues = parseConfigValues(from: paths.configURL)
+        let rawConfig = readText(at: paths.configURL) ?? ""
+        return buildMultiAISummary(configValues: configValues, rawConfig: rawConfig)
+    }
+
     private static func loadSnapshot(settings: AppSettings) -> HermesProfileSnapshot {
         let paths = HermesPaths(settings: settings)
         let configURL = paths.configURL
@@ -679,10 +811,11 @@ final class HermesProfileStore: ObservableObject {
 
         let configValues = parseConfigValues(from: configURL)
         let envValues = parseEnvValues(from: envURL)
+        let rawConfig = readText(at: configURL) ?? ""
 
         let provider = configValues["model.provider"] ?? ""
         let descriptor = HermesProviderDescriptor.resolve(provider)
-        let modelName = configValues["model.default"] ?? configValues["model.name"] ?? ""
+        let modelName = firstConfigValue(configValues, keys: ["model.default", "model.model", "model.name"])
         let modelBaseURL = configValues["model.base_url"] ?? ""
         let legacyOpenAIBaseURL = envValues["OPENAI_BASE_URL"] ?? ""
 
@@ -707,7 +840,7 @@ final class HermesProfileStore: ObservableObject {
             .compactMap { envValues[$0] }
             .first(where: { !$0.isEmpty }) ?? ""
 
-        let auxiliaryTasks = ["vision", "web_extract", "approval", "session_search", "skills_hub", "mcp", "flush_memories"]
+        let auxiliaryTasks = ["vision", "web_extract", "compression", "approval", "session_search", "skills_hub", "mcp", "flush_memories"]
         let auxiliaryRoutes = auxiliaryTasks.map { task in
             HermesRoutingSummary.AuxiliaryRoute(
                 id: task,
@@ -720,6 +853,7 @@ final class HermesProfileStore: ObservableObject {
         let smartRoutingTargetModel = configValues["smart_model_routing.cheap_model.model"] ?? ""
         let smartRoutingMaxSimpleChars = parseInteger(configValues["smart_model_routing.max_simple_chars"]) ?? 160
         let smartRoutingMaxSimpleWords = parseInteger(configValues["smart_model_routing.max_simple_words"]) ?? 28
+        let multiAI = buildMultiAISummary(configValues: configValues, rawConfig: rawConfig)
 
         var notes: [String] = []
         if provider == "custom", modelBaseURL.isEmpty, !legacyOpenAIBaseURL.isEmpty {
@@ -755,8 +889,60 @@ final class HermesProfileStore: ObservableObject {
                 smartRoutingMaxSimpleChars: smartRoutingMaxSimpleChars,
                 smartRoutingMaxSimpleWords: smartRoutingMaxSimpleWords
             ),
+            multiAI: multiAI,
             notes: notes
         )
+    }
+
+    nonisolated private static func buildMultiAISummary(configValues: [String: String], rawConfig: String) -> HermesMultiAISummary {
+        let primaryProvider = configValues["model.provider"] ?? ""
+        let primaryModel = firstConfigValue(configValues, keys: ["model.default", "model.model", "model.name"])
+        let primaryBaseURL = configValues["model.base_url"] ?? ""
+        let fallbackProvider = configValues["fallback_model.provider"] ?? ""
+        let fallbackModel = firstConfigValue(configValues, keys: ["fallback_model.model", "fallback_model.default", "fallback_model.name"])
+        let customProviderNames = parseCustomProviderNames(from: rawConfig)
+
+        let auxiliaryTasks = [
+            "vision",
+            "web_extract",
+            "compression",
+            "approval",
+            "session_search",
+            "skills_hub",
+            "mcp",
+            "flush_memories"
+        ]
+        let auxiliaryRoutes = auxiliaryTasks.map { task in
+            HermesMultiAISummary.AuxiliaryRoute(
+                id: task,
+                task: task,
+                provider: configValues["auxiliary.\(task).provider"] ?? "main",
+                model: configValues["auxiliary.\(task).model"] ?? ""
+            )
+        }
+
+        return HermesMultiAISummary(
+            primaryProvider: primaryProvider,
+            primaryModel: primaryModel,
+            primaryBaseURL: primaryBaseURL,
+            fallbackProvider: fallbackProvider,
+            fallbackModel: fallbackModel,
+            auxiliaryRoutes: auxiliaryRoutes,
+            customProviderNames: customProviderNames,
+            smartRoutingEnabled: parseBoolean(configValues["smart_model_routing.enabled"]),
+            smartRoutingTargetProvider: configValues["smart_model_routing.cheap_model.provider"] ?? "",
+            smartRoutingTargetModel: configValues["smart_model_routing.cheap_model.model"] ?? ""
+        )
+    }
+
+    nonisolated private static func firstConfigValue(_ configValues: [String: String], keys: [String]) -> String {
+        for key in keys {
+            let value = configValues[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !value.isEmpty {
+                return value
+            }
+        }
+        return ""
     }
 
     private nonisolated static func healthEndpointURL(provider: String, baseURL: String, path: String) -> URL? {
@@ -889,6 +1075,46 @@ final class HermesProfileStore: ObservableObject {
             return text
         }
         return try? String(contentsOf: url, encoding: .isoLatin1)
+    }
+
+    nonisolated private static func parseCustomProviderNames(from rawConfig: String) -> [String] {
+        let lines = rawConfig.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var insideSection = false
+        var sectionIndent = 0
+        var names: [String] = []
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+
+            let indent = line.prefix { $0 == " " }.count
+
+            if !insideSection {
+                if trimmed == "custom_providers:" {
+                    insideSection = true
+                    sectionIndent = indent
+                }
+                continue
+            }
+
+            if indent <= sectionIndent {
+                break
+            }
+
+            guard let nameRange = trimmed.range(of: "name:") else {
+                continue
+            }
+
+            let rawValue = String(trimmed[nameRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let cleaned = cleanValue(rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "- ")))
+            if !cleaned.isEmpty {
+                names.append(cleaned)
+            }
+        }
+
+        return Array(Set(names)).sorted()
     }
 
     nonisolated private static func cleanValue(_ raw: String) -> String {
