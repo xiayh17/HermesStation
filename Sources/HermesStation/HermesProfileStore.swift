@@ -191,6 +191,17 @@ struct HermesMultiAISummary: Equatable {
         }
     }
 
+    struct CustomProvider: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let baseURL: String
+        let apiKey: String
+
+        var hasAPIKey: Bool {
+            !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     enum Posture: String, Equatable {
         case roleIsolated
         case reliabilityReady
@@ -230,6 +241,7 @@ struct HermesMultiAISummary: Equatable {
     let fallbackProvider: String
     let fallbackModel: String
     let auxiliaryRoutes: [AuxiliaryRoute]
+    let customProviders: [CustomProvider]
     let customProviderNames: [String]
     let smartRoutingEnabled: Bool
     let smartRoutingTargetProvider: String
@@ -242,6 +254,7 @@ struct HermesMultiAISummary: Equatable {
         fallbackProvider: "",
         fallbackModel: "",
         auxiliaryRoutes: [],
+        customProviders: [],
         customProviderNames: [],
         smartRoutingEnabled: false,
         smartRoutingTargetProvider: "",
@@ -378,6 +391,10 @@ final class HermesProfileStore: ObservableObject {
     }
 
     func saveAuxiliaryProviders(_ providersByTask: [String: String]) {
+        saveAuxiliaryRoutes(providersByTask: providersByTask, modelsByTask: [:])
+    }
+
+    func saveAuxiliaryRoutes(providersByTask: [String: String], modelsByTask: [String: String]) {
         guard !isSaving else { return }
 
         isSaving = true
@@ -396,13 +413,58 @@ final class HermesProfileStore: ObservableObject {
                         throw NSError(domain: "HermesProfileStore", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: message])
                     }
                 }
+                for (task, model) in modelsByTask.sorted(by: { $0.key < $1.key }) {
+                    let result = try await CommandRunner.runHermes(settings, ["config", "set", "auxiliary.\(task).model", model.trimmingCharacters(in: .whitespacesAndNewlines)])
+                    guard result.status == 0 else {
+                        let message = result.combinedOutput.isEmpty ? "Command failed: auxiliary.\(task).model" : result.combinedOutput
+                        throw NSError(domain: "HermesProfileStore", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: message])
+                    }
+                }
                 await MainActor.run {
                     self.snapshot = Self.loadSnapshot(settings: settings)
-                    self.lastSaveMessage = "已写入 auxiliary provider 路由。"
+                    self.lastSaveMessage = "已写入 auxiliary 路由。"
                 }
             } catch {
                 await MainActor.run {
                     self.lastSaveMessage = "保存 auxiliary 路由失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func saveFallbackModel(provider: String, model: String) {
+        guard !isSaving else { return }
+
+        isSaving = true
+        lastSaveMessage = nil
+        let settings = settingsStore.settings
+
+        let normalizedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let commands: [[String]] = [
+            ["config", "set", "fallback_model.provider", normalizedProvider],
+            ["config", "set", "fallback_model.model", normalizedModel]
+        ]
+
+        Task {
+            defer { Task { @MainActor in self.isSaving = false } }
+            do {
+                for args in commands {
+                    let result = try await CommandRunner.runHermes(settings, args)
+                    guard result.status == 0 else {
+                        let message = result.combinedOutput.isEmpty ? "Command failed: \(args.joined(separator: " "))" : result.combinedOutput
+                        throw NSError(domain: "HermesProfileStore", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: message])
+                    }
+                }
+                await MainActor.run {
+                    self.snapshot = Self.loadSnapshot(settings: settings)
+                    self.lastSaveMessage = normalizedProvider.isEmpty && normalizedModel.isEmpty
+                        ? "已清除 fallback_model。"
+                        : "已写入 fallback_model。"
+                }
+            } catch {
+                await MainActor.run {
+                    self.lastSaveMessage = "保存 fallback_model 失败：\(error.localizedDescription)"
                 }
             }
         }
@@ -698,6 +760,58 @@ final class HermesProfileStore: ObservableObject {
         }
     }
 
+    nonisolated func checkEndpointReachability(provider: String, baseURL: String, apiKey: String, model: String) async -> ModelHealthStatus {
+        let trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !trimmedBaseURL.isEmpty else {
+            return .unhealthy("缺少 base URL", nil)
+        }
+
+        if !trimmedModel.isEmpty, !trimmedAPIKey.isEmpty {
+            return await checkModelHealth(provider: provider, baseURL: trimmedBaseURL, apiKey: trimmedAPIKey, model: trimmedModel)
+        }
+
+        guard let url = Self.healthEndpointURL(provider: provider, baseURL: trimmedBaseURL, path: "models") else {
+            return .unhealthy("无效的 base URL", nil)
+        }
+
+        var request = URLRequest(url: url)
+        if !trimmedAPIKey.isEmpty {
+            request.setValue("Bearer \(trimmedAPIKey)", forHTTPHeaderField: "Authorization")
+            for (header, value) in Self.providerSpecificHeaders(provider: provider, baseURL: trimmedBaseURL) {
+                request.setValue(value, forHTTPHeaderField: header)
+            }
+        }
+        request.timeoutInterval = 10
+
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                return .unhealthy("无效响应", nil)
+            }
+            switch httpResponse.statusCode {
+            case 200...299:
+                return .healthy
+            case 401, 403:
+                return .authError
+            case 404:
+                return .unhealthy("接口不存在 (404)", 404)
+            case 429:
+                return .healthy
+            case 500...599:
+                return .unhealthy("服务端错误 (\(httpResponse.statusCode))", httpResponse.statusCode)
+            default:
+                return .unhealthy("HTTP \(httpResponse.statusCode)", httpResponse.statusCode)
+            }
+        } catch URLError.timedOut {
+            return .unhealthy("请求超时", nil)
+        } catch {
+            return .unhealthy(error.localizedDescription, nil)
+        }
+    }
+
     nonisolated func fetchAvailableModels(provider: String, baseURL: String, apiKey: String) async -> [String] {
         guard !baseURL.isEmpty, !apiKey.isEmpty else { return [] }
         if Self.isThirdPartyAnthropicRoute(provider: provider, baseURL: baseURL) {
@@ -900,7 +1014,8 @@ final class HermesProfileStore: ObservableObject {
         let primaryBaseURL = configValues["model.base_url"] ?? ""
         let fallbackProvider = configValues["fallback_model.provider"] ?? ""
         let fallbackModel = firstConfigValue(configValues, keys: ["fallback_model.model", "fallback_model.default", "fallback_model.name"])
-        let customProviderNames = parseCustomProviderNames(from: rawConfig)
+        let customProviders = parseCustomProviders(from: rawConfig)
+        let customProviderNames = customProviders.map(\.name)
 
         let auxiliaryTasks = [
             "vision",
@@ -928,6 +1043,7 @@ final class HermesProfileStore: ObservableObject {
             fallbackProvider: fallbackProvider,
             fallbackModel: fallbackModel,
             auxiliaryRoutes: auxiliaryRoutes,
+            customProviders: customProviders,
             customProviderNames: customProviderNames,
             smartRoutingEnabled: parseBoolean(configValues["smart_model_routing.enabled"]),
             smartRoutingTargetProvider: configValues["smart_model_routing.cheap_model.provider"] ?? "",
@@ -1077,11 +1193,43 @@ final class HermesProfileStore: ObservableObject {
         return try? String(contentsOf: url, encoding: .isoLatin1)
     }
 
-    nonisolated private static func parseCustomProviderNames(from rawConfig: String) -> [String] {
+    nonisolated private static func parseCustomProviders(from rawConfig: String) -> [HermesMultiAISummary.CustomProvider] {
         let lines = rawConfig.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var insideSection = false
         var sectionIndent = 0
-        var names: [String] = []
+        var providers: [HermesMultiAISummary.CustomProvider] = []
+        var currentName = ""
+        var currentBaseURL = ""
+        var currentAPIKey = ""
+
+        func flushCurrent() {
+            let name = currentName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            providers.append(
+                HermesMultiAISummary.CustomProvider(
+                    id: name,
+                    name: name,
+                    baseURL: currentBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                    apiKey: currentAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            )
+            currentName = ""
+            currentBaseURL = ""
+            currentAPIKey = ""
+        }
+
+        func assign(key: String, value: String) {
+            switch key.trimmingCharacters(in: .whitespacesAndNewlines) {
+            case "name":
+                currentName = cleanValue(value)
+            case "base_url":
+                currentBaseURL = cleanValue(value)
+            case "api_key":
+                currentAPIKey = cleanValue(value)
+            default:
+                break
+            }
+        }
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -1100,21 +1248,37 @@ final class HermesProfileStore: ObservableObject {
             }
 
             if indent <= sectionIndent {
+                flushCurrent()
                 break
             }
 
-            guard let nameRange = trimmed.range(of: "name:") else {
+            let itemBody: String
+            if trimmed.hasPrefix("- ") {
+                flushCurrent()
+                itemBody = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            } else {
+                itemBody = trimmed
+            }
+
+            guard let colon = itemBody.firstIndex(of: ":") else {
                 continue
             }
-
-            let rawValue = String(trimmed[nameRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-            let cleaned = cleanValue(rawValue.trimmingCharacters(in: CharacterSet(charactersIn: "- ")))
-            if !cleaned.isEmpty {
-                names.append(cleaned)
-            }
+            let key = String(itemBody[..<colon])
+            let rawValue = String(itemBody[itemBody.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            assign(key: key, value: rawValue)
         }
 
-        return Array(Set(names)).sorted()
+        if insideSection {
+            flushCurrent()
+        }
+
+        var seen: Set<String> = []
+        return providers.filter { provider in
+            guard !seen.contains(provider.name) else { return false }
+            seen.insert(provider.name)
+            return true
+        }
+        .sorted { $0.name < $1.name }
     }
 
     nonisolated private static func cleanValue(_ raw: String) -> String {

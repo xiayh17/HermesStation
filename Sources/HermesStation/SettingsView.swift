@@ -140,6 +140,73 @@ private struct ModelHealthProbeTarget {
     let apiKey: String
 }
 
+private enum MultiAIRouteValidationState: Int, Comparable {
+    case ok = 0
+    case info = 1
+    case warning = 2
+    case blocked = 3
+
+    static func < (lhs: MultiAIRouteValidationState, rhs: MultiAIRouteValidationState) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    var label: String {
+        switch self {
+        case .ok: return "OK"
+        case .info: return "Info"
+        case .warning: return "Check"
+        case .blocked: return "Blocked"
+        }
+    }
+}
+
+private struct MultiAIRouteValidationRow: Identifiable {
+    let id: String
+    let task: String
+    let provider: String
+    let model: String
+    let providerState: MultiAIRouteValidationState
+    let providerDetail: String
+    let modelState: MultiAIRouteValidationState
+    let modelDetail: String
+    let endpointState: MultiAIRouteValidationState
+    let endpointDetail: String
+
+    var worstState: MultiAIRouteValidationState {
+        max(providerState, modelState, endpointState)
+    }
+}
+
+private struct MultiAIRecipeCheck: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
+    let state: MultiAIRouteValidationState
+}
+
+private struct MultiAIRoleRecipe: Identifiable {
+    let id: String
+    let displayName: String
+    let profileName: String
+    let scope: String
+    let primaryModelGuidance: String
+    let fallbackGuidance: String
+}
+
+private struct MultiAIReadinessGap: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
+    let state: MultiAIRouteValidationState
+}
+
+private struct AuxiliaryRouteRecommendation: Identifiable {
+    let id: String
+    let task: String
+    let recommendation: String
+    let reason: String
+}
+
 private let kimiCodingPlanDocsURL = "https://www.kimi.com/code/docs/more/third-party-agents.html"
 
 private enum PlatformDependencyStatus {
@@ -254,7 +321,16 @@ struct SettingsView: View {
     @State private var selectedModelProviderID: UUID?
     @State private var selectedSavedModelID: UUID?
     @State private var selectedModelSidebarDestination: ModelSidebarDestination = .current
+    @State private var fallbackProviderDraft = ""
+    @State private var fallbackModelDraft = ""
     @State private var auxiliaryProviderDrafts: [String: String] = [:]
+    @State private var auxiliaryModelDrafts: [String: String] = [:]
+    @State private var auxiliaryEndpointHealthResults: [String: HermesProfileStore.ModelHealthStatus] = [:]
+    @State private var auxiliaryEndpointHealthCache: [String: HermesProfileStore.ModelHealthStatus] = [:]
+    @State private var isCheckingAuxiliaryRoutes = false
+    @State private var auxiliaryRepairMessage: String?
+    @State private var multiAIRecipeLastCheckedAt: Date?
+    @State private var multiAIRecipeDraftMessage: String?
     @State private var smartRoutingEnabledDraft = false
     @State private var smartRoutingProviderDraft = ""
     @State private var smartRoutingModelDraft = ""
@@ -367,10 +443,15 @@ struct SettingsView: View {
             }
             .onChange(of: settingsStore.profiles) { _, _ in
                 refreshProfileOverviews(force: true)
+                multiAIRecipeDraftMessage = nil
             }
             .onChange(of: profileStore.snapshot) { _, newValue in
                 hermesDraft = newValue.draft
+                syncFallbackDrafts(from: newValue.multiAI)
                 auxiliaryProviderDrafts = Dictionary(uniqueKeysWithValues: newValue.routing.auxiliaryRoutes.map { ($0.task, $0.provider) })
+                auxiliaryModelDrafts = Dictionary(uniqueKeysWithValues: newValue.multiAI.auxiliaryRoutes.map { ($0.task, $0.model) })
+                auxiliaryEndpointHealthResults = [:]
+                auxiliaryRepairMessage = nil
                 syncSmartRoutingDrafts(from: newValue.routing)
                 refreshPlatformInstances()
                 refreshPlatformDiagnostics()
@@ -534,6 +615,9 @@ struct SettingsView: View {
                     }
                     .disabled(isLoadingPacks)
                 }
+
+                stationMultiAIControlPlaneCard
+                stationMultiAIRecipeCard
 
                 if let topGap = stationTopGapCard {
                     stationInfoBanner(
@@ -1006,10 +1090,59 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Fallback Model")
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        statusBadge(multiAIFallbackPill(profileStore.snapshot.multiAI), color: profileStore.snapshot.multiAI.fallbackIsResolved ? .green : (profileStore.snapshot.multiAI.hasFallback ? .orange : .secondary))
+                    }
+
+                    Picker("Fallback Provider", selection: $fallbackProviderDraft) {
+                        ForEach(fallbackProviderOptions) { option in
+                            Text(option.label).tag(option.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    labeledField("Fallback Model", text: $fallbackModelDraft)
+
+                    HStack {
+                        Button("Save Fallback") {
+                            profileStore.saveFallbackModel(provider: fallbackProviderDraft, model: fallbackModelDraft)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(profileStore.isSaving || !canSaveFallbackModel)
+
+                        Button("Clear") {
+                            fallbackProviderDraft = ""
+                            fallbackModelDraft = ""
+                            profileStore.saveFallbackModel(provider: "", model: "")
+                        }
+                        .disabled(profileStore.isSaving)
+
+                        Button("Reset From Hermes") {
+                            syncFallbackDrafts(from: profileStore.snapshot.multiAI)
+                        }
+                    }
+
+                    if !canSaveFallbackModel {
+                        Text("fallback_model 需要 provider 和 model 同时填写；两个都清空表示禁用 fallback。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Fallback 只在主 provider/model 失败时接管，适合作为可靠性和容灾策略，不会改变当前主模型。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Auxiliary Tasks")
                         .font(.system(size: 12, weight: .medium))
-                    ForEach(profileStore.snapshot.routing.auxiliaryRoutes) { route in
-                        HStack {
+                    ForEach(profileStore.snapshot.multiAI.auxiliaryRoutes) { route in
+                        HStack(alignment: .center, spacing: 8) {
                             Text(route.task)
                                 .font(.system(size: 11, weight: .medium))
                                 .frame(width: 110, alignment: .leading)
@@ -1021,23 +1154,36 @@ struct SettingsView: View {
                             .labelsHidden()
                             .pickerStyle(.menu)
                             .frame(width: 220, alignment: .leading)
+                            TextField("model override", text: auxiliaryModelBinding(for: route.task))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11))
                             Spacer()
                         }
                     }
                     HStack {
                         Button("Save Auxiliary Routing") {
-                            profileStore.saveAuxiliaryProviders(auxiliaryProviderDrafts)
+                            profileStore.saveAuxiliaryRoutes(providersByTask: auxiliaryProviderDrafts, modelsByTask: auxiliaryModelDrafts)
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(profileStore.isSaving)
 
+                        Button(isCheckingAuxiliaryRoutes ? "Checking..." : "Check Routes") {
+                            runAuxiliaryRouteChecks()
+                        }
+                        .disabled(isCheckingAuxiliaryRoutes || profileStore.isSaving)
+
                         Button("Reset From Hermes") {
                             auxiliaryProviderDrafts = Dictionary(uniqueKeysWithValues: profileStore.snapshot.routing.auxiliaryRoutes.map { ($0.task, $0.provider) })
+                            auxiliaryModelDrafts = Dictionary(uniqueKeysWithValues: profileStore.snapshot.multiAI.auxiliaryRoutes.map { ($0.task, $0.model) })
+                            auxiliaryEndpointHealthResults = [:]
                         }
                     }
-                    Text("可编辑的是 `auxiliary.*.provider`。它控制 vision / web_extract / approval 等侧任务走 `main`、`auto`，还是指定 provider。")
+                    Text("可编辑的是 `auxiliary.*.provider` 和 `auxiliary.*.model`。provider 控制侧任务走 main/auto/指定端点；model 用于显式成本、延迟或能力路由。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+
+                    auxiliaryRouteRecommendationPanel
+                    auxiliaryRouteValidationPanel
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -1081,6 +1227,108 @@ struct SettingsView: View {
                 }
             }
             .padding(.top, 4)
+        }
+    }
+
+    private var auxiliaryRouteValidationPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Route Validation")
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+                let summary = auxiliaryRouteValidationSummary
+                statusBadge(summary, color: auxiliaryRouteValidationRows.contains { $0.worstState == .blocked } ? .red : (auxiliaryRouteValidationRows.contains { $0.worstState == .warning } ? .orange : .green))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(auxiliaryRouteValidationRows) { row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(multiAITaskTitle(row.task))
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 110, alignment: .leading)
+                            routeValidationBadge("Provider", state: row.providerState)
+                            routeValidationBadge("Model", state: row.modelState)
+                            routeValidationBadge("Endpoint", state: row.endpointState)
+                            Spacer()
+                        }
+                        Text([row.providerDetail, row.modelDetail, row.endpointDetail].joined(separator: " · "))
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if row.worstState == .warning || row.worstState == .blocked {
+                            HStack(spacing: 8) {
+                                if let title = auxiliaryRouteRepairTitle(for: row) {
+                                    Button {
+                                        repairAuxiliaryRoute(row)
+                                    } label: {
+                                        Label(title, systemImage: auxiliaryRouteRepairSystemImage(for: row))
+                                    }
+                                }
+                                Button {
+                                    profileStore.openConfigFile()
+                                } label: {
+                                    Label("Open Config", systemImage: "doc.text")
+                                }
+                            }
+                            .font(.system(size: 10))
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            if let auxiliaryRepairMessage {
+                Text(auxiliaryRepairMessage)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var auxiliaryRouteRecommendationPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recommended Auxiliary Recipes")
+                    .font(.system(size: 12, weight: .medium))
+                Spacer()
+                let readyCount = auxiliaryRouteRecommendations.filter { auxiliaryRecommendationState(for: $0.task) == .ok }.count
+                statusBadge("\(readyCount)/\(auxiliaryRouteRecommendations.count) explicit", color: readyCount == auxiliaryRouteRecommendations.count ? .green : .secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(auxiliaryRouteRecommendations) { item in
+                    let state = auxiliaryRecommendationState(for: item.task)
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: state == .ok ? "checkmark.circle.fill" : "lightbulb.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(routeValidationColor(state))
+                            .frame(width: 14)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(multiAITaskTitle(item.task))
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(state == .ok ? "explicit route" : (state == .warning ? "missing model" : "optional"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(routeValidationColor(state))
+                            }
+                            Text(item.recommendation)
+                                .font(.system(size: 10))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.reason)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
         }
     }
 
@@ -4148,6 +4396,169 @@ struct SettingsView: View {
         )
     }
 
+    private var multiAIRoleRecipes: [MultiAIRoleRecipe] {
+        [
+            MultiAIRoleRecipe(
+                id: "master",
+                displayName: "Master",
+                profileName: "master",
+                scope: "总控、分派、跨平台协调和最终交付验收。",
+                primaryModelGuidance: "优先使用最稳的 reasoning / tool-use 主力模型。",
+                fallbackGuidance: "建议配置一个不同 provider 的可靠 fallback，避免总控中断。"
+            ),
+            MultiAIRoleRecipe(
+                id: "coder",
+                displayName: "Coder",
+                profileName: "coder",
+                scope: "代码修改、测试、CI 诊断和工程执行。",
+                primaryModelGuidance: "优先使用 coding 能力强、工具调用稳定的模型。",
+                fallbackGuidance: "可用低延迟 coding 模型作 fallback，保证迭代不中断。"
+            ),
+            MultiAIRoleRecipe(
+                id: "researcher",
+                displayName: "Researcher",
+                profileName: "researcher",
+                scope: "搜索、阅读、证据整理和长上下文分析。",
+                primaryModelGuidance: "优先使用 web / long-context 表现好的模型。",
+                fallbackGuidance: "fallback 可选便宜 summarization 模型，保留基本阅读能力。"
+            ),
+            MultiAIRoleRecipe(
+                id: "writer",
+                displayName: "Writer",
+                profileName: "writer",
+                scope: "内容起草、润色、改写和发布前定稿。",
+                primaryModelGuidance: "优先使用风格稳定、中文表达好的模型。",
+                fallbackGuidance: "fallback 可偏低成本，用于草稿、压缩和格式整理。"
+            )
+        ]
+    }
+
+    private func profileOverview(forRole role: String) -> HermesProfileOverview? {
+        profileOverviews.first { overview in
+            let haystack = "\(overview.settings.profileName) \(overview.settings.displayName)".lowercased()
+            return haystack.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0 == role })
+                || haystack.contains(role)
+        }
+    }
+
+    private var missingMultiAIRoleRecipes: [MultiAIRoleRecipe] {
+        multiAIRoleRecipes.filter { profileOverview(forRole: $0.id) == nil }
+    }
+
+    private var multiAIRecipeChecks: [MultiAIRecipeCheck] {
+        let matchedRoles = multiAIRoleRecipes.compactMap { recipe -> (role: String, profile: HermesProfileOverview)? in
+            guard let profile = profileOverview(forRole: recipe.id) else { return nil }
+            return (recipe.id, profile)
+        }
+        let roleNames = multiAIRoleRecipes.map(\.id)
+        let existingRoles = matchedRoles.map(\.role)
+        let missingRoles = roleNames.filter { role in !existingRoles.contains(role) }
+        let existingProfiles = matchedRoles.map(\.profile)
+        let primaryReadyCount = existingProfiles.filter { overview in
+            !overview.multiAI.primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !overview.multiAI.primaryModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.count
+        let fallbackReadyCount = existingProfiles.filter { $0.multiAI.fallbackIsResolved }.count
+        let optimizedAuxCount = existingProfiles.filter { overview in
+            hasCheapAuxiliaryRecipe(summary: overview.multiAI)
+        }.count
+
+        return [
+            MultiAIRecipeCheck(
+                id: "roles",
+                title: "Team profiles",
+                detail: missingRoles.isEmpty
+                    ? "Found master, coder, researcher, and writer profiles."
+                    : "Missing \(missingRoles.joined(separator: ", ")). Found \(existingRoles.count)/4 roles.",
+                state: missingRoles.isEmpty ? .ok : (existingRoles.isEmpty ? .blocked : .warning)
+            ),
+            MultiAIRecipeCheck(
+                id: "primary-models",
+                title: "Primary models",
+                detail: existingProfiles.isEmpty
+                    ? "Create the team profiles before assigning primary models."
+                    : "\(primaryReadyCount)/\(existingProfiles.count) existing role profile(s) have provider + model.",
+                state: existingProfiles.isEmpty ? .blocked : (primaryReadyCount == existingProfiles.count ? .ok : .warning)
+            ),
+            MultiAIRecipeCheck(
+                id: "fallbacks",
+                title: "Fallback coverage",
+                detail: existingProfiles.isEmpty
+                    ? "Fallback can be checked after profiles exist."
+                    : "\(fallbackReadyCount)/\(existingProfiles.count) existing role profile(s) have resolved fallback_model.",
+                state: existingProfiles.isEmpty ? .info : (fallbackReadyCount >= min(2, existingProfiles.count) ? .ok : .warning)
+            ),
+            MultiAIRecipeCheck(
+                id: "cheap-aux",
+                title: "Cheap auxiliary model",
+                detail: existingProfiles.isEmpty
+                    ? "Route web_extract, compression, and approval after profiles exist."
+                    : "\(optimizedAuxCount)/\(existingProfiles.count) existing role profile(s) route web_extract/compression/approval with explicit models.",
+                state: existingProfiles.isEmpty ? .info : (optimizedAuxCount == existingProfiles.count ? .ok : .warning)
+            )
+        ]
+    }
+
+    private func createMissingMultiAIRoleDrafts() {
+        let missing = missingMultiAIRoleRecipes
+        guard !missing.isEmpty else {
+            multiAIRecipeDraftMessage = "Team recipe profiles already exist."
+            return
+        }
+
+        settingsStore.createProfileDrafts(
+            missing.map { (displayName: $0.displayName, profileName: $0.profileName) },
+            activateFirst: false
+        )
+        refreshProfileOverviews(force: true)
+        multiAIRecipeDraftMessage = "Created \(missing.count) profile draft(s). They reuse current project paths and saved API directory; Hermes runtime files are untouched until you switch and save config."
+    }
+
+    private func hasCheapAuxiliaryRecipe(summary: HermesMultiAISummary) -> Bool {
+        let requiredTasks = ["web_extract", "compression", "approval"]
+        return requiredTasks.allSatisfy { task in
+            guard let route = summary.auxiliaryRoutes.first(where: { $0.task == task }) else { return false }
+            let provider = route.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let model = route.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return provider != "main" && provider != "auto" && !provider.isEmpty && !model.isEmpty
+        }
+    }
+
+    private var auxiliaryRouteRecommendations: [AuxiliaryRouteRecommendation] {
+        [
+            AuxiliaryRouteRecommendation(
+                id: "web_extract",
+                task: "web_extract",
+                recommendation: "Use a cheap explicit web-capable model when extraction volume is high.",
+                reason: "Keep main when source quality is poor or extraction needs the same reasoning context as the conversation; keep auto when Hermes policy should choose per request."
+            ),
+            AuxiliaryRouteRecommendation(
+                id: "compression",
+                task: "compression",
+                recommendation: "Use a fast small model for summarization and context compaction.",
+                reason: "Keep main for high-stakes compression where losing nuance would change downstream decisions."
+            ),
+            AuxiliaryRouteRecommendation(
+                id: "approval",
+                task: "approval",
+                recommendation: "Use a low-latency reliable model for lightweight approval gates.",
+                reason: "Keep auto if approval policies vary by platform, account, or risk level."
+            )
+        ]
+    }
+
+    private func auxiliaryRecommendationState(for task: String) -> MultiAIRouteValidationState {
+        let provider = (auxiliaryProviderDrafts[task] ?? profileStore.snapshot.multiAI.auxiliaryRoutes.first { $0.task == task }?.provider ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let model = (auxiliaryModelDrafts[task] ?? profileStore.snapshot.multiAI.auxiliaryRoutes.first { $0.task == task }?.model ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty || provider == "main" || provider == "auto" {
+            return .info
+        }
+        return model.isEmpty ? .warning : .ok
+    }
+
     private func stationInfoBanner(title: String, message: String, color: Color) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "info.circle.fill")
@@ -4166,6 +4577,297 @@ struct SettingsView: View {
         .padding(10)
         .background(color.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var multiAIReadinessGaps: [MultiAIReadinessGap] {
+        let summary = profileStore.snapshot.multiAI
+        var gaps: [MultiAIReadinessGap] = []
+        let primaryProvider = summary.primaryProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryModel = summary.primaryModel.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if primaryProvider.isEmpty || primaryModel.isEmpty {
+            gaps.append(
+                MultiAIReadinessGap(
+                    id: "primary",
+                    title: "Primary model incomplete",
+                    detail: "Set both provider and model before treating this profile as a runnable runtime.",
+                    state: .blocked
+                )
+            )
+        }
+
+        if summary.hasFallback, !summary.fallbackIsResolved {
+            gaps.append(
+                MultiAIReadinessGap(
+                    id: "fallback-partial",
+                    title: "Fallback is partial",
+                    detail: multiAIFallbackLabel(summary),
+                    state: .warning
+                )
+            )
+        } else if summary.fallbackIsResolved {
+            if !isProviderResolvableForRouting(summary.fallbackProvider) {
+                gaps.append(
+                    MultiAIReadinessGap(
+                        id: "fallback-provider",
+                        title: "Fallback provider not saved",
+                        detail: "\(summary.fallbackProvider) is configured in Hermes but not in the saved API directory or custom_providers.",
+                        state: .warning
+                    )
+                )
+            } else if !isModelResolvableForRouting(provider: summary.fallbackProvider, model: summary.fallbackModel) {
+                gaps.append(
+                    MultiAIReadinessGap(
+                        id: "fallback-model",
+                        title: "Fallback model not cataloged",
+                        detail: "\(summary.fallbackModel) is configured but not listed under the saved provider catalog.",
+                        state: .warning
+                    )
+                )
+            }
+        }
+
+        let incompleteCustomProviders = summary.customProviders.filter { provider in
+            provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !provider.hasAPIKey
+        }
+        if !incompleteCustomProviders.isEmpty {
+            gaps.append(
+                MultiAIReadinessGap(
+                    id: "custom-provider-secrets",
+                    title: "Custom provider incomplete",
+                    detail: "\(incompleteCustomProviders.map(\.name).joined(separator: ", ")) need base_url and API key before endpoint probes are reliable.",
+                    state: .warning
+                )
+            )
+        }
+
+        for row in auxiliaryRouteValidationRows where row.worstState == .warning || row.worstState == .blocked {
+            gaps.append(
+                MultiAIReadinessGap(
+                    id: "aux-\(row.id)",
+                    title: "\(multiAITaskTitle(row.task)) route needs attention",
+                    detail: [row.providerDetail, row.modelDetail, row.endpointDetail].joined(separator: " · "),
+                    state: row.worstState
+                )
+            )
+        }
+
+        return gaps
+    }
+
+    private var stationMultiAIControlPlaneCard: some View {
+        let summary = profileStore.snapshot.multiAI
+        let validationRows = auxiliaryRouteValidationRows
+        let attentionCount = validationRows.filter { $0.worstState == .warning || $0.worstState == .blocked }.count
+        let readinessGaps = multiAIReadinessGaps
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: multiAIPostureSystemImage(summary.posture))
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(multiAIPostureColor(summary.posture))
+                    .frame(width: 24, alignment: .top)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Multi-AI Control Plane")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(summary.posture.explanation)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                statusBadge(summary.posture.label, color: multiAIPostureColor(summary.posture))
+            }
+
+            HStack(spacing: 8) {
+                summaryPill(title: "Primary", value: multiAIPrimaryPill(summary))
+                summaryPill(title: "Fallback", value: multiAIFallbackPill(summary))
+                summaryPill(title: "Aux", value: "\(summary.explicitAuxiliaryOverrideCount) routed")
+                summaryPill(title: "Route Checks", value: attentionCount == 0 ? "OK" : "\(attentionCount) watch")
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                detailRowCompact("Primary", multiAIPrimaryLabel(summary))
+                detailRowCompact("Fallback", multiAIFallbackLabel(summary))
+                detailRowCompact("Routing", multiAIAuxiliaryLabel(summary))
+                detailRowCompact("Custom", multiAICustomProviderLabel(summary))
+            }
+
+            if !readinessGaps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Readiness gaps")
+                        .font(.system(size: 12, weight: .semibold))
+                    ForEach(readinessGaps.prefix(4)) { gap in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: gap.state == .blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(routeValidationColor(gap.state))
+                                .frame(width: 14)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(gap.title)
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(gap.detail)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    if readinessGaps.count > 4 {
+                        Text("+ \(readinessGaps.count - 4) more gap(s)")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            HStack {
+                Button("Open Routing") {
+                    selectedModelSidebarDestination = .routing
+                    selectedTab = .model
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button(isCheckingAuxiliaryRoutes ? "Checking..." : "Check Routes") {
+                    runAuxiliaryRouteChecks()
+                }
+                .disabled(isCheckingAuxiliaryRoutes)
+            }
+        }
+        .padding(14)
+        .background(Color.secondary.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var stationMultiAIRecipeCard: some View {
+        let checks = multiAIRecipeChecks
+        let attentionCount = checks.filter { $0.state == .warning || $0.state == .blocked }.count
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "person.3.sequence.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(attentionCount == 0 ? Color.green : Color.orange)
+                    .frame(width: 24, alignment: .top)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Recommended Team Recipe")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("master / coder / researcher / writer + cheap side-task model")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                statusBadge(attentionCount == 0 ? "recipe ready" : "\(attentionCount) gap(s)", color: attentionCount == 0 ? .green : .orange)
+            }
+
+            LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 8) {
+                ForEach(checks) { check in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: check.state == .ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(routeValidationColor(check.state))
+                            .frame(width: 14)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(check.title)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(check.detail)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+
+            multiAIRoleRecipeGuide
+
+            HStack {
+                Button("Check Recipe") {
+                    refreshProfileOverviews(force: true)
+                    multiAIRecipeLastCheckedAt = Date()
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button("Create Missing Drafts") {
+                    createMissingMultiAIRoleDrafts()
+                }
+                .disabled(missingMultiAIRoleRecipes.isEmpty)
+
+                Button("Open Profiles") {
+                    selectedTab = .general
+                }
+
+                Button("Open Routing") {
+                    selectedModelSidebarDestination = .routing
+                    selectedTab = .model
+                }
+            }
+
+            if let multiAIRecipeLastCheckedAt {
+                Text("Last checked \(memoryTimestampFormatter.localizedString(for: multiAIRecipeLastCheckedAt, relativeTo: Date())).")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let multiAIRecipeDraftMessage {
+                Text(multiAIRecipeDraftMessage)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .background(Color.accentColor.opacity(0.07))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var multiAIRoleRecipeGuide: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Safe role profile guide")
+                .font(.system(size: 12, weight: .semibold))
+
+            LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 8) {
+                ForEach(multiAIRoleRecipes) { recipe in
+                    multiAIRoleRecipeRow(recipe)
+                }
+            }
+        }
+    }
+
+    private func multiAIRoleRecipeRow(_ recipe: MultiAIRoleRecipe) -> some View {
+        let overview = profileOverview(forRole: recipe.id)
+        let exists = overview != nil
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: exists ? "checkmark.circle.fill" : "plus.circle")
+                    .foregroundStyle(exists ? Color.green : Color.orange)
+                    .frame(width: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(recipe.displayName) · -p \(recipe.profileName)")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(recipe.scope)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                statusBadge(exists ? "found" : "missing", color: exists ? .green : .orange)
+            }
+
+            detailRowCompact("Primary", recipe.primaryModelGuidance)
+            detailRowCompact("Fallback", recipe.fallbackGuidance)
+
+            if let overview {
+                detailRowCompact("Current", multiAIPrimaryLabel(overview.multiAI))
+            }
+        }
+        .padding(8)
+        .background(Color.secondary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
     private func stationCapabilityCard(_ card: HermesCapabilityCard) -> some View {
@@ -5556,6 +6258,13 @@ struct SettingsView: View {
         )
     }
 
+    private func auxiliaryModelBinding(for task: String) -> Binding<String> {
+        Binding(
+            get: { auxiliaryModelDrafts[task] ?? "" },
+            set: { auxiliaryModelDrafts[task] = $0 }
+        )
+    }
+
     private var selectedSkillEntryBinding: Binding<String?> {
         Binding(
             get: { selectedSkillEntryID },
@@ -5601,6 +6310,40 @@ struct SettingsView: View {
         HermesProviderDescriptor.knownProviders.map {
             ProviderPresetOption(id: $0.id, label: $0.displayName)
         }
+    }
+
+    private var fallbackProviderOptions: [AuxiliaryProviderOption] {
+        var options: [AuxiliaryProviderOption] = [
+            .init(id: "", label: "None · 不启用 fallback")
+        ]
+
+        let savedProviderOptions = appDraft.modelProviders.map { provider in
+            AuxiliaryProviderOption(
+                id: provider.providerID.trimmingCharacters(in: .whitespacesAndNewlines),
+                label: provider.displayName.isEmpty ? provider.providerID : "\(provider.displayName) · \(provider.providerID)"
+            )
+        }.filter { !$0.id.isEmpty }
+
+        for option in savedProviderOptions {
+            if !options.contains(option) {
+                options.append(option)
+            }
+        }
+
+        for descriptor in HermesProviderDescriptor.knownProviders {
+            let option = AuxiliaryProviderOption(id: descriptor.id, label: descriptor.displayName)
+            if !options.contains(where: { $0.id == option.id }) {
+                options.append(option)
+            }
+        }
+
+        let currentFallbackProvider = fallbackProviderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !currentFallbackProvider.isEmpty,
+           !options.contains(where: { $0.id == currentFallbackProvider }) {
+            options.insert(.init(id: currentFallbackProvider, label: "\(currentFallbackProvider) · current config"), at: 1)
+        }
+
+        return options
     }
 
     private var auxiliaryProviderOptions: [AuxiliaryProviderOption] {
@@ -5967,10 +6710,18 @@ struct SettingsView: View {
     private func syncDrafts() {
         appDraft = settingsStore.settings
         hermesDraft = profileStore.snapshot.draft
+        syncFallbackDrafts(from: profileStore.snapshot.multiAI)
         auxiliaryProviderDrafts = Dictionary(uniqueKeysWithValues: profileStore.snapshot.routing.auxiliaryRoutes.map { ($0.task, $0.provider) })
+        auxiliaryModelDrafts = Dictionary(uniqueKeysWithValues: profileStore.snapshot.multiAI.auxiliaryRoutes.map { ($0.task, $0.model) })
+        auxiliaryEndpointHealthResults = [:]
         syncSmartRoutingDrafts(from: profileStore.snapshot.routing)
         syncModelSelection()
         syncAgentSelection()
+    }
+
+    private func syncFallbackDrafts(from summary: HermesMultiAISummary) {
+        fallbackProviderDraft = summary.fallbackProvider
+        fallbackModelDraft = summary.fallbackModel
     }
 
     private func syncSmartRoutingDrafts(from routing: HermesRoutingSummary) {
@@ -5979,6 +6730,12 @@ struct SettingsView: View {
         smartRoutingModelDraft = routing.smartRoutingTargetModel
         smartRoutingMaxSimpleCharsDraft = "\(routing.smartRoutingMaxSimpleChars)"
         smartRoutingMaxSimpleWordsDraft = "\(routing.smartRoutingMaxSimpleWords)"
+    }
+
+    private var canSaveFallbackModel: Bool {
+        let provider = fallbackProviderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = fallbackModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return provider.isEmpty == model.isEmpty
     }
 
     private var canSaveSmartRouting: Bool {
@@ -6836,6 +7593,396 @@ struct SettingsView: View {
         return "checkmark.shield.fill"
     }
 
+    private var auxiliaryRouteValidationRows: [MultiAIRouteValidationRow] {
+        profileStore.snapshot.multiAI.auxiliaryRoutes.map(auxiliaryRouteValidationRow)
+    }
+
+    private var auxiliaryRouteValidationSummary: String {
+        let rows = auxiliaryRouteValidationRows
+        let blocked = rows.filter { $0.worstState == .blocked }.count
+        let warnings = rows.filter { $0.worstState == .warning }.count
+        if blocked > 0 {
+            return "\(blocked) blocked"
+        }
+        if warnings > 0 {
+            return "\(warnings) check"
+        }
+        return "routes OK"
+    }
+
+    private func auxiliaryRouteValidationRow(_ route: HermesMultiAISummary.AuxiliaryRoute) -> MultiAIRouteValidationRow {
+        let provider = (auxiliaryProviderDrafts[route.task] ?? route.provider).trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (auxiliaryModelDrafts[route.task] ?? route.model).trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerCheck = validateAuxiliaryProvider(provider)
+        let modelCheck = validateAuxiliaryModel(provider: provider, model: model)
+        let endpointCheck = validateAuxiliaryEndpoint(task: route.task, provider: provider, model: model)
+
+        return MultiAIRouteValidationRow(
+            id: route.task,
+            task: route.task,
+            provider: provider,
+            model: model,
+            providerState: providerCheck.state,
+            providerDetail: providerCheck.detail,
+            modelState: modelCheck.state,
+            modelDetail: modelCheck.detail,
+            endpointState: endpointCheck.state,
+            endpointDetail: endpointCheck.detail
+        )
+    }
+
+    private func validateAuxiliaryProvider(_ provider: String) -> (state: MultiAIRouteValidationState, detail: String) {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "main" {
+            return (.ok, "provider inherits the primary model")
+        }
+        if trimmed == "auto" {
+            return (.info, "provider uses Hermes auto routing")
+        }
+        if savedProviderCandidates(for: trimmed).isEmpty == false {
+            return (.ok, "provider exists in saved API directory")
+        }
+        if profileStore.snapshot.multiAI.customProviders.contains(where: { $0.name == trimmed }) {
+            return (.ok, "provider exists in custom_providers")
+        }
+        if HermesProviderDescriptor.resolve(trimmed) != nil {
+            return (.warning, "provider is known but not saved locally")
+        }
+        return (.blocked, "provider is not known to HermesStation")
+    }
+
+    private func validateAuxiliaryModel(provider: String, model: String) -> (state: MultiAIRouteValidationState, detail: String) {
+        let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if trimmedProvider.isEmpty || trimmedProvider == "main" {
+            if trimmedModel.isEmpty {
+                return (.ok, "model inherits the primary model")
+            }
+            return savedModelExists(provider: hermesDraft.provider, model: trimmedModel)
+                ? (.ok, "model exists in primary provider catalog")
+                : (.warning, "model override is not in the primary provider catalog")
+        }
+        if trimmedProvider == "auto" {
+            return trimmedModel.isEmpty
+                ? (.info, "model is left to Hermes auto routing")
+                : (.warning, "auto provider has an explicit model override")
+        }
+        guard !trimmedModel.isEmpty else {
+            return (.warning, "provider override has no explicit model")
+        }
+        if savedProviderCandidates(for: trimmedProvider).isEmpty {
+            return (.warning, "model cannot be matched because provider is not saved locally")
+        }
+        return savedModelExists(provider: trimmedProvider, model: trimmedModel)
+            ? (.ok, "model exists in saved API directory")
+            : (.warning, "model is not in the saved API directory")
+    }
+
+    private func validateAuxiliaryEndpoint(task: String, provider: String, model: String) -> (state: MultiAIRouteValidationState, detail: String) {
+        let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedProvider.isEmpty || trimmedProvider == "main" {
+            return (.ok, "endpoint inherits the primary model")
+        }
+        if trimmedProvider == "auto" {
+            return (.info, "endpoint is resolved by Hermes")
+        }
+        if trimmedModel.isEmpty {
+            return (.warning, "endpoint probe needs an explicit model")
+        }
+        guard resolvedModelHealthProbeTarget(provider: trimmedProvider, model: trimmedModel) != nil else {
+            return (.blocked, "no saved endpoint or custom provider base_url")
+        }
+        let cacheKey = auxiliaryEndpointHealthCacheKey(task: task, provider: trimmedProvider, model: trimmedModel)
+        guard let status = auxiliaryEndpointHealthResults[task] ?? auxiliaryEndpointHealthCache[cacheKey] else {
+            return (.info, "endpoint has not been checked")
+        }
+        return routeValidationState(for: status)
+    }
+
+    private func auxiliaryEndpointHealthCacheKey(task: String, provider: String, model: String) -> String {
+        let target = resolvedModelHealthProbeTarget(provider: provider, model: model)
+        return [
+            settingsStore.settings.id.uuidString,
+            task.trimmingCharacters(in: .whitespacesAndNewlines),
+            provider.trimmingCharacters(in: .whitespacesAndNewlines),
+            model.trimmingCharacters(in: .whitespacesAndNewlines),
+            target?.baseURL.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        ].joined(separator: "|")
+    }
+
+    private func routeValidationState(for status: HermesProfileStore.ModelHealthStatus) -> (state: MultiAIRouteValidationState, detail: String) {
+        switch status {
+        case .healthy:
+            return (.ok, "endpoint reachable")
+        case .authError:
+            return (.warning, "endpoint reachable but auth failed")
+        case .noModel:
+            return (.warning, "model is not configured")
+        case .unhealthy(let reason, _):
+            return (.blocked, reason)
+        case .unknown:
+            return (.info, "endpoint has not been checked")
+        case .checking:
+            return (.info, "endpoint check is running")
+        }
+    }
+
+    private func routeValidationBadge(_ title: String, state: MultiAIRouteValidationState) -> some View {
+        Text("\(title): \(state.label)")
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .foregroundStyle(routeValidationColor(state))
+            .background(routeValidationColor(state).opacity(0.12))
+            .clipShape(Capsule())
+    }
+
+    private func routeValidationColor(_ state: MultiAIRouteValidationState) -> Color {
+        switch state {
+        case .ok:
+            return .green
+        case .info:
+            return .secondary
+        case .warning:
+            return .orange
+        case .blocked:
+            return .red
+        }
+    }
+
+    private func auxiliaryRouteRepairTitle(for row: MultiAIRouteValidationRow) -> String? {
+        let provider = row.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = row.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !provider.isEmpty, provider != "main", provider != "auto" else { return nil }
+
+        if savedProviderCandidates(for: provider).isEmpty {
+            if profileStore.snapshot.multiAI.customProviders.contains(where: { $0.name == provider }) {
+                return "Import Custom Provider"
+            }
+            if HermesProviderDescriptor.resolve(provider) != nil {
+                return "Import Provider"
+            }
+            return nil
+        }
+
+        if !model.isEmpty, !savedModelExists(provider: provider, model: model) {
+            return "Add Model"
+        }
+
+        return nil
+    }
+
+    private func auxiliaryRouteRepairSystemImage(for row: MultiAIRouteValidationRow) -> String {
+        switch auxiliaryRouteRepairTitle(for: row) {
+        case "Import Custom Provider", "Import Provider":
+            return "square.and.arrow.down"
+        case "Add Model":
+            return "plus.circle"
+        default:
+            return "wrench.and.screwdriver"
+        }
+    }
+
+    private func repairAuxiliaryRoute(_ row: MultiAIRouteValidationRow) {
+        let provider = row.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = row.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !provider.isEmpty, provider != "main", provider != "auto" else { return }
+
+        auxiliaryRepairMessage = nil
+
+        if let providerIndex = savedProviderIndex(forRouteProvider: provider) {
+            guard !model.isEmpty else {
+                auxiliaryRepairMessage = "Route \(row.task) needs a model before HermesStation can add it to the saved catalog."
+                return
+            }
+            if appDraft.modelProviders[providerIndex].models.contains(where: { $0.modelName.trimmingCharacters(in: .whitespacesAndNewlines) == model }) {
+                auxiliaryRepairMessage = "\(model) is already listed under \(provider)."
+            } else {
+                let entry = SavedModelEntry(
+                    id: UUID(),
+                    displayName: model,
+                    modelName: model,
+                    isEnabled: true,
+                    capabilities: [.chat]
+                )
+                appDraft.modelProviders[providerIndex].models.append(entry)
+                selectedSavedModelID = entry.id
+                auxiliaryRepairMessage = "Added model \(model) to \(appDraft.modelProviders[providerIndex].displayName)."
+            }
+            selectedModelProviderID = appDraft.modelProviders[providerIndex].id
+            selectedModelSidebarDestination = .provider(appDraft.modelProviders[providerIndex].id)
+            settingsStore.update(appDraft.normalized)
+            return
+        }
+
+        if let customProvider = profileStore.snapshot.multiAI.customProviders.first(where: { $0.name == provider }) {
+            let entry = SavedProviderConnection(
+                id: UUID(),
+                displayName: customProvider.name,
+                providerID: "custom",
+                baseURL: customProvider.baseURL,
+                apiKey: customProvider.apiKey,
+                isEnabled: true,
+                models: [routeRepairModelEntry(model)]
+            )
+            appDraft.modelProviders.append(entry)
+            selectedModelProviderID = entry.id
+            selectedSavedModelID = entry.models.first?.id
+            selectedModelSidebarDestination = .provider(entry.id)
+            settingsStore.update(appDraft.normalized)
+            auxiliaryRepairMessage = "Imported custom provider \(customProvider.name) into the saved API directory."
+            return
+        }
+
+        if let descriptor = HermesProviderDescriptor.resolve(provider) {
+            let entry = SavedProviderConnection(
+                id: UUID(),
+                displayName: descriptor.displayName,
+                providerID: descriptor.id,
+                baseURL: "",
+                apiKey: "",
+                isEnabled: true,
+                models: [routeRepairModelEntry(model)]
+            )
+            appDraft.modelProviders.append(entry)
+            selectedModelProviderID = entry.id
+            selectedSavedModelID = entry.models.first?.id
+            selectedModelSidebarDestination = .provider(entry.id)
+            settingsStore.update(appDraft.normalized)
+            auxiliaryRepairMessage = "Imported \(descriptor.displayName). Add API key/base URL if this provider requires them."
+            return
+        }
+
+        profileStore.openConfigFile()
+        auxiliaryRepairMessage = "Provider \(provider) is only known through raw Hermes config. Opened config.yaml for manual repair."
+    }
+
+    private func routeRepairModelEntry(_ model: String) -> SavedModelEntry {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
+            return SavedModelEntry.blank()
+        }
+        return SavedModelEntry(
+            id: UUID(),
+            displayName: trimmedModel,
+            modelName: trimmedModel,
+            isEnabled: true,
+            capabilities: [.chat]
+        )
+    }
+
+    private func savedProviderIndex(forRouteProvider provider: String) -> Int? {
+        let canonical = canonicalProviderID(provider)
+        let normalizedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appDraft.modelProviders.firstIndex { savedProvider in
+            canonicalProviderID(savedProvider.providerID) == canonical
+                || savedProvider.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedProvider
+        }
+    }
+
+    private func savedProviderCandidates(for provider: String) -> [SavedProviderConnection] {
+        let canonical = canonicalProviderID(provider)
+        let normalizedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appDraft.modelProviders.filter { savedProvider in
+            canonicalProviderID(savedProvider.providerID) == canonical
+                || savedProvider.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedProvider
+        }
+    }
+
+    private func isProviderResolvableForRouting(_ provider: String) -> Bool {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "main" || trimmed == "auto" {
+            return true
+        }
+        if savedProviderCandidates(for: trimmed).isEmpty == false {
+            return true
+        }
+        return profileStore.snapshot.multiAI.customProviders.contains { $0.name == trimmed }
+    }
+
+    private func isModelResolvableForRouting(provider: String, model: String) -> Bool {
+        let trimmedProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return false }
+        if trimmedProvider.isEmpty || trimmedProvider == "main" {
+            return savedModelExists(provider: hermesDraft.provider, model: trimmedModel)
+        }
+        if profileStore.snapshot.multiAI.customProviders.contains(where: { $0.name == trimmedProvider }) {
+            return true
+        }
+        return savedModelExists(provider: trimmedProvider, model: trimmedModel)
+    }
+
+    private func savedModelExists(provider: String, model: String) -> Bool {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else { return false }
+        return savedProviderCandidates(for: provider).contains { savedProvider in
+            savedProvider.models.contains { savedModel in
+                savedModel.modelName.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedModel
+            }
+        }
+    }
+
+    private func runAuxiliaryRouteChecks() {
+        isCheckingAuxiliaryRoutes = true
+        auxiliaryEndpointHealthResults = [:]
+
+        let routes = profileStore.snapshot.multiAI.auxiliaryRoutes.map { route in
+            HermesMultiAISummary.AuxiliaryRoute(
+                id: route.id,
+                task: route.task,
+                provider: auxiliaryProviderDrafts[route.task] ?? route.provider,
+                model: auxiliaryModelDrafts[route.task] ?? route.model
+            )
+        }
+
+        Task {
+            var results: [String: HermesProfileStore.ModelHealthStatus] = [:]
+            var cacheUpdates: [String: HermesProfileStore.ModelHealthStatus] = [:]
+            for route in routes {
+                let provider = route.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+                let model = route.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !provider.isEmpty, provider != "main", provider != "auto", !model.isEmpty else {
+                    continue
+                }
+                let cacheKey = await MainActor.run {
+                    self.auxiliaryEndpointHealthCacheKey(task: route.task, provider: provider, model: model)
+                }
+                let cachedStatus = await MainActor.run {
+                    self.auxiliaryEndpointHealthCache[cacheKey]
+                }
+                if let cachedStatus {
+                    results[route.task] = cachedStatus
+                    continue
+                }
+                let status = await auxiliaryEndpointStatus(provider: provider, model: model)
+                results[route.task] = status
+                cacheUpdates[cacheKey] = status
+            }
+            await MainActor.run {
+                for (key, value) in cacheUpdates {
+                    self.auxiliaryEndpointHealthCache[key] = value
+                }
+                self.auxiliaryEndpointHealthResults = results
+                self.isCheckingAuxiliaryRoutes = false
+            }
+        }
+    }
+
+    private func auxiliaryEndpointStatus(provider: String, model: String) async -> HermesProfileStore.ModelHealthStatus {
+        guard let target = resolvedModelHealthProbeTarget(provider: provider, model: model) else {
+            return .unhealthy("未找到 endpoint 配置", nil)
+        }
+        return await profileStore.checkEndpointReachability(
+            provider: target.provider,
+            baseURL: target.baseURL,
+            apiKey: target.apiKey,
+            model: target.model
+        )
+    }
+
     private func runModelHealthChecks() {
         isCheckingModelHealth = true
         modelHealthFixMessage = nil
@@ -6844,12 +7991,18 @@ struct SettingsView: View {
         let mainProvider = hermesDraft.provider
         let mainModel = hermesDraft.modelName
         let routing = profileStore.snapshot.routing
+        let multiAI = profileStore.snapshot.multiAI
 
         Task {
             var results: [HermesProfileStore.ModelHealthResult] = []
 
             let mainStatus = await modelHealthStatus(for: mainProvider, model: mainModel)
             results.append(HermesProfileStore.ModelHealthResult(provider: mainProvider, model: mainModel, status: mainStatus))
+
+            if multiAI.hasFallback {
+                let fallbackStatus = await modelHealthStatus(for: multiAI.fallbackProvider, model: multiAI.fallbackModel)
+                results.append(HermesProfileStore.ModelHealthResult(provider: multiAI.fallbackProvider, model: multiAI.fallbackModel, status: fallbackStatus))
+            }
 
             if routing.smartRoutingEnabled, !routing.smartRoutingTargetModel.isEmpty {
                 let cheapProvider = routing.smartRoutingTargetProvider.isEmpty ? mainProvider : routing.smartRoutingTargetProvider
@@ -6924,6 +8077,15 @@ struct SettingsView: View {
                     apiKey: hermesDraft.apiKey
                 ),
                 apiKey: hermesDraft.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+
+        if let customProvider = profileStore.snapshot.multiAI.customProviders.first(where: { $0.name == provider.trimmingCharacters(in: .whitespacesAndNewlines) }) {
+            return ModelHealthProbeTarget(
+                provider: "custom",
+                model: trimmedModel,
+                baseURL: customProvider.baseURL,
+                apiKey: customProvider.apiKey
             )
         }
 

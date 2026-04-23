@@ -57,6 +57,50 @@ final class SettingsStore: ObservableObject {
         applyAndPersist(stored)
     }
 
+    func createProfileDrafts(_ drafts: [(displayName: String, profileName: String)], activateFirst: Bool = false) {
+        let base = settings
+        var stored = currentStoreFile
+        var existingProfileNames = Set(stored.profiles.map { $0.profileName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var existingDisplayNames = Set(stored.profiles.map { $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var createdIDs: [UUID] = []
+
+        for draft in drafts {
+            let displayName = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let profileName = draft.profileName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !displayName.isEmpty, !profileName.isEmpty else { continue }
+
+            let normalizedProfileName = profileName.lowercased()
+            let normalizedDisplayName = displayName.lowercased()
+            guard !existingProfileNames.contains(normalizedProfileName),
+                  !existingDisplayNames.contains(normalizedDisplayName) else {
+                continue
+            }
+
+            let profile = AppSettings(
+                id: UUID(),
+                displayName: displayName,
+                profileName: profileName,
+                projectRootPath: base.projectRootPath,
+                workspaceRootPath: base.workspaceRootPath,
+                launcherPath: base.launcherPath,
+                refreshIntervalSeconds: base.refreshIntervalSeconds,
+                autoCleanupDuplicateGateways: base.autoCleanupDuplicateGateways,
+                autoRestartOnStaleRuntime: base.autoRestartOnStaleRuntime,
+                modelProviders: base.modelProviders
+            )
+            stored.profiles.append(profile)
+            createdIDs.append(profile.id)
+            existingProfileNames.insert(normalizedProfileName)
+            existingDisplayNames.insert(normalizedDisplayName)
+        }
+
+        if activateFirst, let firstID = createdIDs.first {
+            stored.activeProfileID = firstID
+        }
+
+        applyAndPersist(stored)
+    }
+
     func duplicateActiveProfile() {
         let base = settings
         var stored = currentStoreFile
