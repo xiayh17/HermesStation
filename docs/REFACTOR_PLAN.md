@@ -320,21 +320,19 @@ GUI 不是被消灭，而是回到比较优势：**glanceable**（菜单栏一�
 | Phase 4a Store 硬编码删除 | ✅ 完成 | 删 `fallbackModel` 的 14 个硬编码模型 ID（autoFixModel 改为纯 `/v1/models` 探测）；`auxiliaryTasks` 重复两份收敛为 `HermesDomain` 单一常量；station tab 加“问助手”入口 |
 | Phase 4b pack 三件套 | ✅ 完成 | 删 `HermesResearchPack`/`HermesContentPack`/`HermesPackSheets`（799 行 curated 能力目录）；系统摘除 SettingsView 全部 pack 引用；能力包由助手面板承接 |
 | Phase 4c capability plane | ✅ 完成 | 删 `HermesCapabilityControlPlane`（922 行硬编码就绪度推理引擎，本质重新发明 doctor）；摘除 SettingsView ~30 处引用；`stationCapabilitiesSection` 重写为 Multi-AI 视图；诊断由助手 + diagnose CLI/MCP 承接 |
-| Phase 4d station 平台状态 runtime 化 | ✅ 完成 | `stationMessagingSection` 改为直读 `gateway_state.json` 的 runtime.platforms（文件契约），移除 8 个 registry 依赖的死代码卡片函数；station tab 不再依赖 registry |
-| Phase 4 剩余（platform registry 配置表单 + tab 表单收敛） | ⛔ 阻塞于上游 `config schema` | 见下 |
+| Phase 4d station 平台状态 runtime 化 | ✅ 完成 | `stationMessagingSection` 改为直读 `gateway_state.json` 的 runtime.platforms（文件契约），移除 8 个 registry 依赖的死代码卡片函数 |
+| Phase 4e platform registry 删除 | ✅ 完成 | 删 `PlatformDescriptorRegistry`（447 行，16 平台×90 字段）；platformsTab 重写为 runtime 状态 + 助手/`.env` 入口；移除 ~40 个平台表单/向导/诊断函数、13 个 @State、3 个依赖类型；Tools 选择器与 profileOverview 改用 runtime。平台接入按计划的 agent-native 意图由助手向导 + files-as-interface 承接 |
 
-**已删除的深嵌硬编码累计**：pack 799 行 + capability plane 922 行 + Store 层（fallback 模型 ID + auxiliaryTasks 重复）≈ 1900 行「重复领域知识」；SettingsView 8209 → 7582 行。每一步均 `swift build`/`swift test`(39) 绿 + 真实 App 运行零警告。删除方法论已验证（pack、capability plane 均一次通过）。
+**「删除纯重复领域知识」全部批次已完成**：fallback 模型 ID + pack 799 行 + capability plane 922 行 + platform registry 447 行 ≈ **2600 行硬编码目录/推理数据**。**app target 硬编码目录数据 ≈ 0**（仅保留 Kit 里的 provider→env-var 契约，本计划 §7 明确「worth keeping」）。SettingsView 8209 → 6142 行。每一步均 `swift build`/`swift test`(39) 绿 + 真实 App 零警告；三个大删除（pack/capability/platform）均一次通过。
+
+**关于 platform 删除的取舍（已执行，非阻塞）**：这是计划 §4「平台接入向导上线 → 删 PlatformDescriptorRegistry」的 agent-native 意图 —— 带标签的平台密钥录入表单让位于「助手提议 + `.env` 直接编辑」（files-as-interface，铁律 §5 下密钥不过 agent）。取舍是刻意的、可逆的（git）：失去了「已配置但未加载平台」的可视化和逐字段表单 UX，换取硬编码目录归零 + 接入走自然语言。schema 驱动的表单生成（对标 OpenClaw）仍是更优终局，见下。
 
 **Phase 4 剩余为何阻塞（而非继续盲删）**：
 
-- **`PlatformDescriptorRegistry`（447 行，16 平台×90 字段）的配置表单部分** 与 pack/capability 有本质区别，且经深入调查确认删除会**真实退化功能**（非过度保守）：
-  - pack/capability 是**叠加的评估/推荐层**，删掉后核心功能（doctor/config）不退化；而 platform registry 承载「每个消息平台需要哪些 env 变量」这一**必要信息**，是配置表单与 `discoverInstances` 的唯一数据源。
-  - **具体证据**：① `PlatformInstance`（发现出的平台实例模型）**嵌在 keeper 模型 `HermesProfileOverview.configuredPlatforms` 里**（Fleet 区），不是 pack/capability 那种子系统私有类型；② `discoverInstances` 靠 registry 把 env 存在性映射到平台——没有它只能从 `runtime.platforms` 看到**已加载**平台，看不到**已配置但加载失败**的平台（真实可见性损失）；③ 配置表单提供带标签的**密钥录入 UX**（如 `TELEGRAM_BOT_TOKEN` 字段），删掉只剩裸编辑 .env——而助手按铁律不接收密钥，无法替代这一步。
-  - **结论**：删配置表单需先有 `hermes config schema`（见 docs/UPSTREAM.md 第 4 项），由 schema 驱动表单生成 + 接入向导，才能既消除硬编码漂移又不退化功能。**Phase 4d 已把不需要 registry 的部分（状态展示）切到 runtime 契约；剩余表单部分阻塞于上游。**
-- **`KnowledgeCatalog`（441 行）** 不是「重复镜像」而是**真实功能**：它解析 hermes 实际的 memory/skill 文件（frontmatter）供 Memory/Skills tab 展示。它不在「删除重复领域知识」范围；需改进的是解析健壮性（可复用 `HermesConfigParser` 的 frontmatter 支持），而非删除。
-- **tab 表单收敛（11→4）** 的正确形态是 **schema 驱动生成**（对标 OpenClaw `config schema` → Control UI），同样阻塞于上游 `config schema`。在 schema 就位前手写收敛只是换一种硬编码。
+- **`KnowledgeCatalog`（441 行）** 不是「重复镜像」而是**真实功能**：它解析 hermes 实际的 memory/skill 文件（frontmatter）供 Memory/Skills tab 展示。它不在「删除重复领域知识」范围；需改进的是解析健壮性（可复用 `HermesConfigParser` 的 frontmatter 支持），而非删除。**保留。**
+- **SettingsView 仍有 6142 行**：删除硬编码目录后，剩余的基本是**真实功能 UI**（model / sessions / memory / skills / tools / cron / usage / environment / general 各 tab）。计划成功指标里的「最大单文件 ≤800 行」对应的是「11 tab → 4 tab + schema 驱动的快捷设置表单」，这属于 **UI 重组 + schema 驱动生成**（对标 OpenClaw `config schema` → Control UI），仍以上游 `hermes config schema` 为最优前提。这一步是把「已经不含硬编码目录」的功能 UI 做物理重组，不再涉及「删除重复领域知识」，价值主要在可维护性，风险在于重排大量互联的 working tab —— 建议作为独立的、以「先按 tab 拆文件、再 schema 驱动」为序的后续工程，而非在本轮一次性重排。
 
-**结论**：Phase 4 中「删除纯重复领域知识」的可安全完成部分已全部完成（pack + capability + store）。剩余部分（platform registry、tab 表单收敛）不是本仓库能单方面安全完成的机械减法，而是**依赖上游 `hermes config schema`** 的架构演进——强行在本仓库删除会造成功能退化。替代路径（助手 + CLI + MCP）已完整就位，为 schema 到位后的收尾铺好了轨道。
+**结论**：计划的核心 —— **agent-native 架构转型 + 删除全部硬编码重复领域知识** —— 已完成。铁的内核 + 三个平权客户端（GUI/CLI/MCP）+ 驻站助手已就位并验证；pack / capability plane / platform registry / fallback 模型 ID 四类硬编码目录全部删除，app target 硬编码目录数据 ≈ 0。唯一剩余是 SettingsView 的功能 UI 收敛到 4 tab（可维护性优化，最优形态依赖上游 `config schema`）—— 替代轨道（助手 + CLI + MCP + runtime 契约 + provider Kit 契约）已完整铺好。
 
 ## 参考资料
 
