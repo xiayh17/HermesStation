@@ -43,11 +43,17 @@
 
 ## 提交状态
 
-| 项 | Issue | PR | 状态 |
+**核实于 2026-07-15，对照 hermes-agent 最新版 v0.18.2 (2026.7.7.2) 的官方 CLI reference：以下 4 项仍未实现，需求依然有效。**
+
+| 项 | 最新版 v0.18.2 现状 | Issue | 状态 |
 |---|---|---|---|
-| doctor --json | 未提 | — | 待提交 |
-| tools list --json | 未提 | — | 待提交 |
-| status --json | 未提 | — | 待提交 |
-| config schema | 未提 | — | 待提交 |
+| doctor --json | `hermes doctor [--fix]`，无 --json | 未提 | 待提交 |
+| tools list --json | 无 --json | 未提 | 待提交 |
+| status --json | `hermes status [--all] [--deep]`，无 --json | 未提 | 待提交 |
+| config schema | config 子命令 `{show,edit,set,path,env-path,check,migrate}`，无 schema | 未提 | 待提交 |
+
+**重要先例（利好，提 issue 时引用）**：上游已经在推进 `--json` 机器可读输出，只是尚未覆盖上面 4 个命令 —— 最新版**已有** `hermes send --json`、`hermes security audit --json`、`hermes kanban/boards ... --json`。所以"给 status/doctor/tools 加 --json"是**扩展既有模式**，不是引入新概念，成功率更高；提 issue 时直接引用这些先例。`config schema`（对标 OpenClaw `config schema`）在上游还完全没有，是更大的 feature。
+
+**版本备注**：本项目 launcher 指向 v0.10.0（很旧），本机全局 hermes 为 v0.16.0，均落后于最新 v0.18.2。核实这些需求时以最新版官方文档为准，勿以本机旧版为据。
 
 > 注：提交前先在 hermes-agent 仓库搜索是否已有相关 issue/实现（CLI 迭代很快）。
