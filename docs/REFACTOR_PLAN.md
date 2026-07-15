@@ -320,13 +320,17 @@ GUI 不是被消灭，而是回到比较优势：**glanceable**（菜单栏一�
 | Phase 4a Store 硬编码删除 | ✅ 完成 | 删 `fallbackModel` 的 14 个硬编码模型 ID（autoFixModel 改为纯 `/v1/models` 探测）；`auxiliaryTasks` 重复两份收敛为 `HermesDomain` 单一常量；station tab 加“问助手”入口 |
 | Phase 4b pack 三件套 | ✅ 完成 | 删 `HermesResearchPack`/`HermesContentPack`/`HermesPackSheets`（799 行 curated 能力目录）；系统摘除 SettingsView 全部 pack 引用；能力包由助手面板承接 |
 | Phase 4c capability plane | ✅ 完成 | 删 `HermesCapabilityControlPlane`（922 行硬编码就绪度推理引擎，本质重新发明 doctor）；摘除 SettingsView ~30 处引用；`stationCapabilitiesSection` 重写为 Multi-AI 视图；诊断由助手 + diagnose CLI/MCP 承接 |
-| Phase 4 剩余（platform registry + tab 表单收敛） | ⛔ 阻塞于上游 | 见下 |
+| Phase 4d station 平台状态 runtime 化 | ✅ 完成 | `stationMessagingSection` 改为直读 `gateway_state.json` 的 runtime.platforms（文件契约），移除 8 个 registry 依赖的死代码卡片函数；station tab 不再依赖 registry |
+| Phase 4 剩余（platform registry 配置表单 + tab 表单收敛） | ⛔ 阻塞于上游 `config schema` | 见下 |
 
 **已删除的深嵌硬编码累计**：pack 799 行 + capability plane 922 行 + Store 层（fallback 模型 ID + auxiliaryTasks 重复）≈ 1900 行「重复领域知识」；SettingsView 8209 → 7582 行。每一步均 `swift build`/`swift test`(39) 绿 + 真实 App 运行零警告。删除方法论已验证（pack、capability plane 均一次通过）。
 
 **Phase 4 剩余为何阻塞（而非继续盲删）**：
 
-- **`PlatformDescriptorRegistry`（447 行，16 平台×90 字段，78 处引用）** 与 pack/capability 有本质区别：pack/capability 是**叠加的评估/推荐层**，删掉后核心功能（doctor/config）不退化；而 platform registry 承载「每个消息平台需要哪些配置字段（env 变量名、默认值、密钥标记、接入说明）」这一**必要信息**，是 Platforms tab 配置表单与接入向导的唯一数据源。在 hermes CLI 尚未暴露平台字段 schema（见 docs/UPSTREAM.md 第 4 项 `hermes config schema`）之前删它，会让平台接入能力**退化且无等价替代**——助手接入向导也需要这份 schema 才能生成正确的 `config set` 序列。**正确顺序：先推动上游 `config schema`，再由 schema 驱动接入向导 + 删 registry。**
+- **`PlatformDescriptorRegistry`（447 行，16 平台×90 字段）的配置表单部分** 与 pack/capability 有本质区别，且经深入调查确认删除会**真实退化功能**（非过度保守）：
+  - pack/capability 是**叠加的评估/推荐层**，删掉后核心功能（doctor/config）不退化；而 platform registry 承载「每个消息平台需要哪些 env 变量」这一**必要信息**，是配置表单与 `discoverInstances` 的唯一数据源。
+  - **具体证据**：① `PlatformInstance`（发现出的平台实例模型）**嵌在 keeper 模型 `HermesProfileOverview.configuredPlatforms` 里**（Fleet 区），不是 pack/capability 那种子系统私有类型；② `discoverInstances` 靠 registry 把 env 存在性映射到平台——没有它只能从 `runtime.platforms` 看到**已加载**平台，看不到**已配置但加载失败**的平台（真实可见性损失）；③ 配置表单提供带标签的**密钥录入 UX**（如 `TELEGRAM_BOT_TOKEN` 字段），删掉只剩裸编辑 .env——而助手按铁律不接收密钥，无法替代这一步。
+  - **结论**：删配置表单需先有 `hermes config schema`（见 docs/UPSTREAM.md 第 4 项），由 schema 驱动表单生成 + 接入向导，才能既消除硬编码漂移又不退化功能。**Phase 4d 已把不需要 registry 的部分（状态展示）切到 runtime 契约；剩余表单部分阻塞于上游。**
 - **`KnowledgeCatalog`（441 行）** 不是「重复镜像」而是**真实功能**：它解析 hermes 实际的 memory/skill 文件（frontmatter）供 Memory/Skills tab 展示。它不在「删除重复领域知识」范围；需改进的是解析健壮性（可复用 `HermesConfigParser` 的 frontmatter 支持），而非删除。
 - **tab 表单收敛（11→4）** 的正确形态是 **schema 驱动生成**（对标 OpenClaw `config schema` → Control UI），同样阻塞于上游 `config schema`。在 schema 就位前手写收敛只是换一种硬编码。
 
