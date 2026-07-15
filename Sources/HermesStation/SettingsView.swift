@@ -387,8 +387,6 @@ struct SettingsView: View {
     @State private var agentSearchIndexTask: Task<Void, Never>?
     @State private var memoryReloadTask: Task<Void, Never>?
     @State private var skillReloadTask: Task<Void, Never>?
-    @State private var stationCapabilityCardsCache: [HermesCapabilityCard] = []
-    @State private var stationCapabilityRecommendationsCache: [HermesCapabilityRecommendation] = []
     @State private var profileOverviewsCache: [HermesProfileOverview] = []
     @State private var memorySourceOptionsCache: [String] = []
     @State private var filteredMemoryEntriesCache: [MemoryCatalogEntry] = []
@@ -415,7 +413,6 @@ struct SettingsView: View {
                 syncDrafts()
                 refreshPlatformInstances()
                 refreshProfileOverviews(force: true)
-                refreshStationCapabilityData(force: true)
                 loadSelectedTabData()
                 hasLoadedDraft = true
             }
@@ -426,7 +423,6 @@ struct SettingsView: View {
                 selectedPlatformInstanceID = nil
                 refreshPlatformInstances()
                 syncModelSelection()
-                refreshStationCapabilityData(force: true)
                 loadSelectedTabData(force: true)
             }
             .onChange(of: settingsStore.profiles) { _, _ in
@@ -444,11 +440,9 @@ struct SettingsView: View {
                 refreshPlatformInstances()
                 refreshPlatformDiagnostics()
                 refreshProfileOverviews(force: true)
-                refreshStationCapabilityData()
             }
             .onChange(of: stationDiagnosticsTrigger) { _, _ in
                 refreshPlatformDiagnostics()
-                refreshStationCapabilityData()
             }
             .onChange(of: selectedTab) { _, _ in
                 loadSelectedTabData()
@@ -586,47 +580,15 @@ struct SettingsView: View {
     }
 
     private var stationCapabilitiesSection: some View {
-        GroupBox("Capability Home") {
+        GroupBox("Multi-AI 编排") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("先回答“这台 Hermes 现在能做什么”。这一层把运行态、配置、记忆、skills、cron 和平台状态压成 6 个能力域，帮助我们先看 readiness，再决定去哪个高级面板。")
+                Text("主模型、fallback、侧任务路由与自定义 provider 的组合视图。需要按目标调整时，用状态区的“问助手”让助手读取现状并给出配置提议。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    summaryPill(title: "Ready", value: "\(stationCapabilityCards.filter { $0.readiness == .ready }.count)")
-                    summaryPill(title: "Partial", value: "\(stationCapabilityCards.filter { $0.readiness == .partial }.count)")
-                    summaryPill(title: "Watch", value: "\(stationCapabilityCards.filter { $0.readiness == .degraded || $0.readiness == .blocked }.count)")
-                }
-
                 stationMultiAIControlPlaneCard
                 stationMultiAIRecipeCard
-
-                if let topGap = stationTopGapCard {
-                    stationInfoBanner(
-                        title: "Top Gap: \(topGap.domain.title)",
-                        message: topGap.summary,
-                        color: stationCapabilityReadinessColor(topGap.readiness)
-                    )
-                }
-
-                if !stationCapabilityRecommendations.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Recommended Next Moves")
-                            .font(.system(size: 12, weight: .semibold))
-                        LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                            ForEach(stationCapabilityRecommendations) { recommendation in
-                                stationCapabilityRecommendationCard(recommendation)
-                            }
-                        }
-                    }
-                }
-
-                LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                    ForEach(stationCapabilityCards) { card in
-                        stationCapabilityCard(card)
-                    }
-                }
             }
             .padding(.top, 4)
         }
@@ -3146,7 +3108,6 @@ struct SettingsView: View {
 
     private func refreshPlatformInstances() {
         platformInstancesCache = resolvePlatformInstances()
-        refreshStationCapabilityData()
     }
 
     private func refreshPlatformDiagnostics() {
@@ -4291,18 +4252,6 @@ struct SettingsView: View {
         }
     }
 
-    private var stationCapabilityCards: [HermesCapabilityCard] {
-        stationCapabilityCardsCache
-    }
-
-    private var stationTopGapCard: HermesCapabilityCard? {
-        stationCapabilityCards.first { $0.readiness != .ready }
-    }
-
-    private var stationCapabilityRecommendations: [HermesCapabilityRecommendation] {
-        stationCapabilityRecommendationsCache
-    }
-
     private var stationDiagnosticsTrigger: String {
         [
             gatewayStore.snapshot.trustedRuntime?.updatedAt ?? "",
@@ -4851,143 +4800,6 @@ struct SettingsView: View {
         .padding(8)
         .background(Color.secondary.opacity(0.05))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-
-    private func stationCapabilityCard(_ card: HermesCapabilityCard) -> some View {
-        let highlightedDependencies = stationHighlightedDependencies(for: card)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: card.domain.icon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(stationCapabilityDomainColor(card.domain))
-                    .frame(width: 24, alignment: .top)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(card.domain.title)
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(card.domain.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-                statusBadge(card.readiness.label, color: stationCapabilityReadinessColor(card.readiness))
-            }
-
-            Text(card.summary)
-                .font(.system(size: 12))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                summaryPill(title: "Readiness", value: card.progressLabel)
-                if card.warningDependencyCount > 0 {
-                    summaryPill(title: "Attention", value: "\(card.warningDependencyCount)")
-                }
-            }
-
-            if let providerLine = card.providerLine, !providerLine.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(providerLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            if let evidenceLine = card.evidenceLine, !evidenceLine.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(evidenceLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(highlightedDependencies) { dependency in
-                    HStack(alignment: .top, spacing: 8) {
-                        Circle()
-                            .fill(stationCapabilityDependencyColor(dependency.state))
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 4)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(dependency.title)
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(dependency.state.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(stationCapabilityDependencyColor(dependency.state))
-                            }
-                            Text(dependency.detail)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            HStack {
-                Button(stationCapabilityPrimaryActionTitle(for: card)) {
-                    performStationCapabilityPrimaryAction(for: card)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(gatewayStore.isBusy || profileStore.isSaving)
-
-                Button(stationCapabilitySecondaryActionTitle(for: card)) {
-                    performStationCapabilitySecondaryAction(for: card)
-                }
-                .disabled(gatewayStore.isBusy || profileStore.isSaving)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func stationCapabilityRecommendationCard(_ recommendation: HermesCapabilityRecommendation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recommendation.title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(recommendation.targetDomains.map(\.title).joined(separator: " + "))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            Text(recommendation.summary)
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(recommendation.reason)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button(recommendation.actionTitle) {
-                performStationRecommendationAction(recommendation)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(gatewayStore.isBusy || profileStore.isSaving)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color.accentColor.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private func stationLatestRequestDumpCard(_ dump: LatestRequestDumpSnapshot) -> some View {
@@ -5634,166 +5446,6 @@ struct SettingsView: View {
         .padding(.vertical, 6)
         .background(Color.secondary.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func stationHighlightedDependencies(for card: HermesCapabilityCard) -> [HermesCapabilityDependency] {
-        card.dependencies
-            .sorted { lhs, rhs in
-                let left = stationCapabilityDependencyRank(lhs.state)
-                let right = stationCapabilityDependencyRank(rhs.state)
-                if left != right {
-                    return left > right
-                }
-                return lhs.title < rhs.title
-            }
-            .prefix(3)
-            .map { $0 }
-    }
-
-    private func stationCapabilityDependencyRank(_ state: HermesCapabilityDependencyState) -> Int {
-        switch state {
-        case .blocked: return 3
-        case .warning: return 2
-        case .info: return 1
-        case .ok: return 0
-        }
-    }
-
-    private func stationCapabilityDomainColor(_ domain: HermesCapabilityDomain) -> Color {
-        switch domain {
-        case .identity: return .blue
-        case .memory: return .purple
-        case .perception: return .cyan
-        case .expression: return .orange
-        case .automation: return .green
-        case .observability: return .pink
-        }
-    }
-
-    private func stationCapabilityReadinessColor(_ readiness: HermesCapabilityReadiness) -> Color {
-        switch readiness {
-        case .ready: return .green
-        case .partial: return .blue
-        case .blocked: return .red
-        case .unverified: return .secondary
-        case .degraded: return .orange
-        }
-    }
-
-    private func stationCapabilityDependencyColor(_ state: HermesCapabilityDependencyState) -> Color {
-        switch state {
-        case .ok: return .green
-        case .info: return .blue
-        case .warning: return .orange
-        case .blocked: return .red
-        }
-    }
-
-    private func stationCapabilityPrimaryActionTitle(for card: HermesCapabilityCard) -> String {
-        switch card.domain {
-        case .identity:
-            return card.readiness == .blocked ? "Open Models" : "Open General"
-        case .memory:
-            return "Open Memory"
-        case .perception:
-            return "Open Platforms"
-        case .expression:
-            return "Open Models"
-        case .automation:
-            return "Open Cron"
-        case .observability:
-            if let doctorStatus = gatewayStore.snapshot.doctorReport?.status,
-               doctorStatus == .needsAttention || doctorStatus == .failed {
-                return "Doctor --fix"
-            }
-            if gatewayStore.snapshot.doctorReport == nil {
-                return "Doctor --fix"
-            }
-            return "Open Usage"
-        }
-    }
-
-    private func stationCapabilitySecondaryActionTitle(for card: HermesCapabilityCard) -> String {
-        switch card.domain {
-        case .identity:
-            return "Open Hermes"
-        case .memory:
-            return "Open Skills"
-        case .perception:
-            return "Open Tools"
-        case .expression:
-            return "Open Tools"
-        case .automation:
-            return "Open Platforms"
-        case .observability:
-            return "Open Environment"
-        }
-    }
-
-    private func performStationCapabilityPrimaryAction(for card: HermesCapabilityCard) {
-        switch card.domain {
-        case .identity:
-            selectedTab = card.readiness == .blocked ? .model : .general
-        case .memory:
-            selectedTab = .memory
-        case .perception:
-            selectedTab = .platforms
-        case .expression:
-            selectedTab = .model
-        case .automation:
-            selectedTab = .cronjobs
-        case .observability:
-            if let doctorStatus = gatewayStore.snapshot.doctorReport?.status,
-               doctorStatus == .needsAttention || doctorStatus == .failed {
-                gatewayStore.runDoctorFix()
-                return
-            }
-            if gatewayStore.snapshot.doctorReport == nil {
-                gatewayStore.runDoctorFix()
-                return
-            }
-            selectedTab = .usage
-        }
-    }
-
-    private func performStationCapabilitySecondaryAction(for card: HermesCapabilityCard) {
-        switch card.domain {
-        case .identity:
-            selectedTab = .station
-        case .memory:
-            selectedTab = .skills
-        case .perception:
-            selectedTab = .tools
-        case .expression:
-            selectedTab = .tools
-        case .automation:
-            selectedTab = .platforms
-        case .observability:
-            selectedTab = .environment
-        }
-    }
-
-    private func performStationRecommendationAction(_ recommendation: HermesCapabilityRecommendation) {
-        switch recommendation.id {
-        case "baseline":
-            if recommendation.actionTitle == "Open Models" {
-                selectedTab = .model
-            } else {
-                selectedTab = .general
-            }
-        case "research", "content":
-            selectedTab = .assistant
-        case "automation":
-            if recommendation.actionTitle == "Open Platforms" {
-                selectedTab = .platforms
-            } else {
-                selectedTab = .cronjobs
-            }
-        case "trust":
-            gatewayStore.runDoctorFix()
-        default:
-            selectedTab = .station
-        }
     }
 
     private func skillRow(_ skill: SkillCatalogEntry) -> some View {
@@ -7023,7 +6675,6 @@ struct SettingsView: View {
     private func loadSelectedTabData(force: Bool = false) {
         switch selectedTab {
         case .station:
-            refreshStationCapabilityData(force: true)
             reloadKnowledgeCatalogs()
         case .general:
             refreshProfileOverviews(force: true)
@@ -7110,7 +6761,6 @@ struct SettingsView: View {
                 memoryEntries = entries
                 isLoadingMemoryEntries = false
                 refreshMemoryDerivedState(force: true)
-                refreshStationCapabilityData()
             }
         }
     }
@@ -7129,37 +6779,8 @@ struct SettingsView: View {
                 skillEntries = entries
                 isLoadingSkillEntries = false
                 refreshSkillDerivedState(force: true)
-                refreshStationCapabilityData()
             }
         }
-    }
-
-    private func refreshStationCapabilityData(force: Bool = false) {
-        guard force || selectedTab == .station else { return }
-
-        let cards = HermesCapabilityEvaluator.evaluate(
-            settings: settingsStore.settings,
-            gatewaySnapshot: gatewayStore.snapshot,
-            profileSnapshot: profileStore.snapshot,
-            platformInstances: platformInstancesCache,
-            memoryEntries: memoryEntries,
-            skillEntries: skillEntries
-        )
-        .sorted { lhs, rhs in
-            if lhs.readiness.rank != rhs.readiness.rank {
-                return lhs.readiness.rank > rhs.readiness.rank
-            }
-            if lhs.warningDependencyCount != rhs.warningDependencyCount {
-                return lhs.warningDependencyCount > rhs.warningDependencyCount
-            }
-            return lhs.domain.title < rhs.domain.title
-        }
-
-        stationCapabilityCardsCache = cards
-        stationCapabilityRecommendationsCache = HermesCapabilityEvaluator.recommendations(
-            from: cards,
-            platformInstances: platformInstancesCache
-        )
     }
 
     private func refreshProfileOverviews(force: Bool = false) {
