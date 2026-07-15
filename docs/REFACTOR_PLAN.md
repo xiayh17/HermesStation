@@ -318,15 +318,19 @@ GUI 不是被消灭，而是回到比较优势：**glanceable**（菜单栏一�
 | Phase 2 Agent parity | ✅ 完成 | `hermes-station` CLI（status/control/config/sessions/diagnose/mcp）；MCP server（官方 swift-sdk，5 个高层工具）；`.mcpb` 打包；docs/CAPABILITY_MAP.md。**真实冒烟**：CLI `status --json`、MCP `initialize→tools/list→station_status→station_config` 全通 |
 | Phase 3 驻站 agent | ✅ 完成 | Kit agentic 内核（AgentProposal/ActionRisk 审批门/AgentRunner/HermesChatRunner/Parser/Executor/Prompt/Context，全可测试）；app 层 AssistantController + AssistantPane；SettingsView 新增“助手”tab。真实环境驱动修正无头入口 `chat -q -Q` |
 | Phase 4a Store 硬编码删除 | ✅ 完成 | 删 `fallbackModel` 的 14 个硬编码模型 ID（autoFixModel 改为纯 `/v1/models` 探测）；`auxiliaryTasks` 重复两份收敛为 `HermesDomain` 单一常量；station tab 加“问助手”入口 |
-| Phase 4 主体 SettingsView 收敛 | ⏳ 待专项 | 见下 |
+| Phase 4b pack 三件套 | ✅ 完成 | 删 `HermesResearchPack`/`HermesContentPack`/`HermesPackSheets`（799 行 curated 能力目录）；系统摘除 SettingsView 全部 pack 引用；能力包由助手面板承接 |
+| Phase 4c capability plane | ✅ 完成 | 删 `HermesCapabilityControlPlane`（922 行硬编码就绪度推理引擎，本质重新发明 doctor）；摘除 SettingsView ~30 处引用；`stationCapabilitiesSection` 重写为 Multi-AI 视图；诊断由助手 + diagnose CLI/MCP 承接 |
+| Phase 4 剩余（platform registry + tab 表单收敛） | ⛔ 阻塞于上游 | 见下 |
 
-**Phase 4 主体为何单列为专项**：`SettingsView.swift`（8206 行）是高度纠缠的巨石——`HermesCapabilityControlPlane`(~30 引用)、`PlatformDescriptorRegistry`(~65 引用)、pack 三件套、`KnowledgeCatalog`(6 文件级联) 的删除点交织散布在第 400→7400 行之间，且 pack 加载器 `loadCapabilityPacks` 与 capability 推荐流程共用状态。对这种巨石做多点盲切删除，一次编辑错误即破坏构建，风险是牺牲已交付成果的稳定性。**正确策略是把它作为独立专项**：
+**已删除的深嵌硬编码累计**：pack 799 行 + capability plane 922 行 + Store 层（fallback 模型 ID + auxiliaryTasks 重复）≈ 1900 行「重复领域知识」；SettingsView 8209 → 7582 行。每一步均 `swift build`/`swift test`(39) 绿 + 真实 App 运行零警告。删除方法论已验证（pack、capability plane 均一次通过）。
 
-1. 先把 SettingsView 按 tab 物理拆分成多个 `extension SettingsView {}` 文件（机械、可逐文件验证），把巨石解耦成可管理单元；
-2. 再逐个 tab 内联的硬编码替换为助手/`hermes` CLI 路径，**每替换一个删一个文件**（顺序见 Explore 调查的删除批次：pack 三件套 → capability plane → platform registry → knowledge catalog，注意跨依赖：删 registry/catalog 前先摘 capability plane 与 pack 对它们的引用）；
-3. 收敛 11 tab → 4 tab（状态/快捷设置/助手/高级）。
+**Phase 4 剩余为何阻塞（而非继续盲删）**：
 
-替代路径（助手面板 + CLI + MCP）已就位，所以这一步是纯减法，不阻塞任何现有功能。
+- **`PlatformDescriptorRegistry`（447 行，16 平台×90 字段，78 处引用）** 与 pack/capability 有本质区别：pack/capability 是**叠加的评估/推荐层**，删掉后核心功能（doctor/config）不退化；而 platform registry 承载「每个消息平台需要哪些配置字段（env 变量名、默认值、密钥标记、接入说明）」这一**必要信息**，是 Platforms tab 配置表单与接入向导的唯一数据源。在 hermes CLI 尚未暴露平台字段 schema（见 docs/UPSTREAM.md 第 4 项 `hermes config schema`）之前删它，会让平台接入能力**退化且无等价替代**——助手接入向导也需要这份 schema 才能生成正确的 `config set` 序列。**正确顺序：先推动上游 `config schema`，再由 schema 驱动接入向导 + 删 registry。**
+- **`KnowledgeCatalog`（441 行）** 不是「重复镜像」而是**真实功能**：它解析 hermes 实际的 memory/skill 文件（frontmatter）供 Memory/Skills tab 展示。它不在「删除重复领域知识」范围；需改进的是解析健壮性（可复用 `HermesConfigParser` 的 frontmatter 支持），而非删除。
+- **tab 表单收敛（11→4）** 的正确形态是 **schema 驱动生成**（对标 OpenClaw `config schema` → Control UI），同样阻塞于上游 `config schema`。在 schema 就位前手写收敛只是换一种硬编码。
+
+**结论**：Phase 4 中「删除纯重复领域知识」的可安全完成部分已全部完成（pack + capability + store）。剩余部分（platform registry、tab 表单收敛）不是本仓库能单方面安全完成的机械减法，而是**依赖上游 `hermes config schema`** 的架构演进——强行在本仓库删除会造成功能退化。替代路径（助手 + CLI + MCP）已完整就位，为 schema 到位后的收尾铺好了轨道。
 
 ## 参考资料
 
