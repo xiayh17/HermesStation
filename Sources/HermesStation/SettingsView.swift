@@ -3,6 +3,7 @@ import Charts
 import HermesStationKit
 
 private enum SettingsTab: Hashable, CaseIterable {
+    case assistant
     case station
     case general
     case model
@@ -502,6 +503,7 @@ struct SettingsView: View {
 
     private func makeSettingsTabPages() -> [SettingsTabPage] {
         [
+            SettingsTabPage(id: .assistant, title: "助手", systemImage: "sparkles", view: { AnyView(AssistantPane(settingsStore: settingsStore, gatewayStore: gatewayStore)) }),
             SettingsTabPage(id: .station, title: "Hermes", systemImage: "square.grid.2x2", view: { AnyView(stationTab) }),
             SettingsTabPage(id: .general, title: "通用", systemImage: "gearshape", view: { AnyView(generalTab) }),
             SettingsTabPage(id: .model, title: "模型", systemImage: "cpu", view: { AnyView(modelTab) }),
