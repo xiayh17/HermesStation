@@ -643,32 +643,36 @@ struct SettingsView: View {
     }
 
     private var stationMessagingSection: some View {
-        GroupBox("Messaging Surfaces") {
-            VStack(alignment: .leading, spacing: 12) {
-                if platformInstancesCache.isEmpty {
+        // 平台状态直接读 gateway_state.json 的 runtime.platforms（文件契约），
+        // 不再依赖硬编码 registry 派生的 PlatformInstance 镜像（REFACTOR_PLAN §3.3）。
+        let platforms = (gatewayStore.snapshot.runtime?.platforms ?? [:])
+            .filter { $0.key.lowercased() != "cli" }
+            .sorted { $0.key < $1.key }
+        return GroupBox("Messaging Surfaces") {
+            VStack(alignment: .leading, spacing: 8) {
+                if platforms.isEmpty {
                     stationInfoBanner(
                         title: "当前实例还没有接入消息平台",
-                        message: "把 Email、Feishu、Weixin 这些入口接进来之后，HermesStation 才能真正成为一站式控制台。",
+                        message: "在“助手”里描述要接入的平台（例如“接入 Telegram”），助手会读取现状并给出配置提议；密钥请在 .env 里填写后重启 gateway。",
                         color: .blue
                     )
-
                     HStack {
-                        Button("Add Platform") {
-                            selectedTab = .platforms
-                            openAddPlatformWizard()
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button("打开平台页") {
-                            selectedTab = .platforms
-                        }
+                        Button("问助手接入") { selectedTab = .assistant }
+                            .buttonStyle(.borderedProminent)
+                        Button("编辑 .env") { profileStore.openEnvFile() }
+                        Button("平台详情") { selectedTab = .platforms }
                     }
                 } else {
-                    LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                        ForEach(platformInstancesCache) { instance in
-                            stationPlatformCard(instance)
-                        }
+                    ForEach(platforms, id: \.key) { entry in
+                        platformRuntimeRow(key: entry.key, state: entry.value)
+                        Divider()
                     }
+                    HStack {
+                        Button("问助手调整") { selectedTab = .assistant }
+                        Button("编辑 .env") { profileStore.openEnvFile() }
+                        Button("平台详情") { selectedTab = .platforms }
+                    }
+                    .padding(.top, 4)
                 }
             }
             .padding(.top, 4)
@@ -4861,53 +4865,6 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func stationPlatformCard(_ instance: PlatformInstance) -> some View {
-        let runtimeState = gatewayStore.snapshot.runtime?.platforms[instance.platformID]
-        let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID)
-        let bindings = gatewayStore.snapshot.bindingEntries(for: instance.platformID)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: descriptor?.icon ?? "network")
-                    .foregroundStyle(platformColor(runtimeState?.state))
-                    .frame(width: 20)
-                Text(instance.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                statusBadge(stationPlatformStatusText(instance, runtimeState: runtimeState), color: stationPlatformStatusColor(instance, runtimeState: runtimeState))
-            }
-
-            if let note = stationPlatformSpotlight(instance, runtimeState: runtimeState) {
-                Text(note)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            detailRowCompact("Home", stationPlatformHome(instance))
-            detailRowCompact("Allowed", stationPlatformAllowlist(instance))
-            detailRowCompact("Transport", stationPlatformTransport(instance))
-            if !bindings.isEmpty {
-                detailRowCompact("Bindings", "\(bindings.count) session(s) · latest \(bindings[0].displayLabel)")
-            }
-
-            HStack {
-                Button("Manage") {
-                    selectedPlatformInstanceID = instance.id
-                    loadPlatformConfigDraft(for: instance)
-                    selectedTab = .platforms
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Logs") {
-                    gatewayStore.openGatewayLog()
-                }
-            }
-        }
-        .padding(12)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
     private func stationProfileRow(_ overview: HermesProfileOverview) -> some View {
         let isActive = overview.id == settingsStore.activeProfileID
         let summary = overview.multiAI
@@ -5150,135 +5107,6 @@ struct SettingsView: View {
             return provider
         }
         return "\(provider) · \(model)"
-    }
-
-    private func stationPlatformStatusText(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String {
-        if gatewayStore.snapshot.runtimeIsStale {
-            return "stale"
-        }
-        if let state = runtimeState?.state, !state.isEmpty {
-            return state
-        }
-        return instance.isEnabled ? "configured" : "partial"
-    }
-
-    private func stationPlatformStatusColor(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> Color {
-        if gatewayStore.snapshot.runtimeIsStale {
-            return .orange
-        }
-        if let state = runtimeState?.state {
-            return platformColor(state)
-        }
-        return instance.isEnabled ? .blue : .orange
-    }
-
-    private func stationPlatformHome(_ instance: PlatformInstance) -> String {
-        switch instance.platformID {
-        case "email":
-            return firstNonEmpty(instance.configs["EMAIL_HOME_ADDRESS"], instance.configs["EMAIL_ADDRESS"]) ?? "not set"
-        case "feishu":
-            return firstNonEmpty(instance.configs["FEISHU_HOME_CHANNEL"], instance.configs["FEISHU_HOME_CHANNEL_NAME"]) ?? "not set"
-        case "weixin":
-            return firstNonEmpty(instance.configs["WEIXIN_HOME_CHANNEL"], instance.configs["WEIXIN_HOME_CHANNEL_NAME"]) ?? "not set"
-        default:
-            return firstNonEmpty(
-                instance.configs["\(instance.platformID.uppercased())_HOME_CHANNEL"],
-                instance.configs["\(instance.platformID.uppercased())_HOME_CHANNEL_NAME"]
-            ) ?? "not set"
-        }
-    }
-
-    private func stationPlatformAllowlist(_ instance: PlatformInstance) -> String {
-        let keys: [String]
-        switch instance.platformID {
-        case "email":
-            keys = ["EMAIL_ALLOWED_USERS", "EMAIL_ALLOW_ALL_USERS"]
-        case "feishu":
-            keys = ["FEISHU_ALLOWED_USERS"]
-        case "weixin":
-            keys = ["WEIXIN_ALLOWED_USERS", "WEIXIN_ALLOW_ALL_USERS"]
-        default:
-            keys = [
-                "\(instance.platformID.uppercased())_ALLOWED_USERS",
-                "\(instance.platformID.uppercased())_ALLOW_ALL_USERS"
-            ]
-        }
-
-        if let allowAllKey = keys.first(where: { $0.hasSuffix("ALLOW_ALL_USERS") }),
-           instance.configs[allowAllKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" {
-            return "allow all"
-        }
-        if let allowlistKey = keys.first(where: { $0.hasSuffix("ALLOWED_USERS") }),
-           let raw = instance.configs[allowlistKey],
-           !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let count = raw.split(separator: ",").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-            return count == 0 ? "configured" : "\(count) entries"
-        }
-        return "not set"
-    }
-
-    private func stationPlatformTransport(_ instance: PlatformInstance) -> String {
-        switch instance.platformID {
-        case "email":
-            let imap = firstNonEmpty(instance.configs["EMAIL_IMAP_HOST"], instance.configs["EMAIL_ADDRESS"]) ?? "IMAP"
-            let smtp = firstNonEmpty(instance.configs["EMAIL_SMTP_HOST"], instance.configs["EMAIL_SMTP_PORT"]) ?? "SMTP"
-            let imapIDPolicy = firstNonEmpty(instance.configs["EMAIL_IMAP_SEND_ID"]) ?? "auto"
-            let smtpSecurity = firstNonEmpty(instance.configs["EMAIL_SMTP_SECURITY"]) ?? "auto"
-            return "\(imap) -> \(smtp) · id:\(imapIDPolicy) · smtp:\(smtpSecurity)"
-        case "feishu":
-            let mode = firstNonEmpty(instance.configs["FEISHU_CONNECTION_MODE"]) ?? "default"
-            if mode == "webhook" {
-                let host = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_HOST"]) ?? "127.0.0.1"
-                let port = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_PORT"]) ?? "8765"
-                let path = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_PATH"]) ?? "/feishu/webhook"
-                return "webhook @ \(host):\(port)\(path)"
-            }
-            let domain = firstNonEmpty(instance.configs["FEISHU_DOMAIN"]) ?? "feishu"
-            return "\(mode) · \(domain)"
-        case "weixin":
-            return firstNonEmpty(instance.configs["WEIXIN_BASE_URL"], instance.configs["WEIXIN_DM_POLICY"]) ?? "default"
-        default:
-            return descriptorTransportFallback(for: instance)
-        }
-    }
-
-    private func descriptorTransportFallback(for instance: PlatformInstance) -> String {
-        if let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID) {
-            return descriptor.tokenVar
-        }
-        return "default"
-    }
-
-    private func stationPlatformSpotlight(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String? {
-        if let errorMessage = runtimeState?.errorMessage, !errorMessage.isEmpty {
-            return errorMessage
-        }
-
-        switch instance.platformID {
-        case "email":
-            if !instance.isEnabled {
-                return "Email 需要 IMAP/SMTP 四件套齐全，配置好了以后再重启 gateway。"
-            }
-            if stationPlatformAllowlist(instance) == "not set" {
-                return "建议立刻补上允许发件人列表，不然邮箱入口会过于暴露。"
-            }
-            if let host = instance.configs["EMAIL_IMAP_HOST"]?.lowercased(),
-               (host.contains("163.com") || host.contains("188.com")) {
-                let imapIDPolicy = firstNonEmpty(instance.configs["EMAIL_IMAP_SEND_ID"]) ?? "auto"
-                let smtpSecurity = firstNonEmpty(instance.configs["EMAIL_SMTP_SECURITY"]) ?? "auto"
-                return "163/188 已启用专项兼容参数：IMAP ID=\(imapIDPolicy)，SMTP=\(smtpSecurity)。"
-            }
-            return "邮箱是最容易掉线的入口之一，优先检查授权码、IMAP/SMTP 主机和 home address。"
-        case "feishu":
-            if !instance.isEnabled {
-                return "Feishu 需要 App ID / Secret，connection mode 也要和实际部署方式一致。"
-            }
-            return "Feishu 出问题时，常见根因是 `lark-oapi` 缺失、App Secret 不一致，或者 websocket/webhook 模式选错。"
-        case "weixin":
-            return "Weixin 入口依赖账号侧稳定性，适合在这里集中看 token、home channel 和 group policy。"
-        default:
-            return nil
-        }
     }
 
     private func detailRowCompact(_ title: String, _ value: String) -> some View {
