@@ -756,50 +756,21 @@ final class HermesProfileStore: ObservableObject {
         }
     }
 
-    func fallbackModel(for providerID: String) -> String? {
-        let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let canonical = HermesProviderDescriptor.resolve(normalized)?.id ?? normalized
-        switch canonical {
-        case "kimi-coding", "kimi", "moonshot":
-            return "kimi-k1-6-coding"
-        case "openrouter":
-            return "openai/gpt-4o"
-        case "anthropic":
-            return "claude-sonnet-4-20250514"
-        case "gemini", "google-ai-studio":
-            return "gemini-2.0-flash"
-        case "minimax", "minimax-cn":
-            return "minimax-text-01"
-        case "alibaba", "dashscope":
-            return "qwen-max"
-        case "xai":
-            return "grok-3"
-        case "zai", "glm":
-            return "glm-4-plus"
-        case "custom":
-            return "gpt-4o"
-        default:
-            return "gpt-4o"
-        }
-    }
-
     func autoFixModel(provider: String, model: String) async -> (success: Bool, message: String, newDraft: HermesProfileDraft?) {
         let draft = snapshot.draft
         let fixedBaseURL = draft.baseURL
         let fixedAPIKey = draft.apiKey
 
+        // 只从 provider 自己的 /v1/models 探测替代模型——不再内置会腐烂的硬编码 fallback 模型 ID。
+        // 探测不到时诚实报告，让用户经助手或模型页选择（REFACTOR_PLAN §3.3）。
         let available = await fetchAvailableModels(provider: provider, baseURL: fixedBaseURL, apiKey: fixedAPIKey)
-        let replacement: String
-        if let firstAvailable = available.first {
-            if available.contains(model) {
-                return (false, "模型 \(model) 在 /v1/models 列表中存在，可能只是临时不可用。请手动检查。", nil)
-            }
-            replacement = firstAvailable
-        } else if let fallback = fallbackModel(for: provider) {
-            replacement = fallback
-        } else {
-            return (false, "无法获取可用模型列表，也没有内置 fallback。", nil)
+        guard let firstAvailable = available.first else {
+            return (false, "无法从 /v1/models 获取可用模型列表。请在“助手”里描述你要的模型，或到模型页手动选择。", nil)
         }
+        if available.contains(model) {
+            return (false, "模型 \(model) 在 /v1/models 列表中存在，可能只是临时不可用。请手动检查。", nil)
+        }
+        let replacement = firstAvailable
 
         let newDraft = HermesProfileDraft(
             provider: provider,
@@ -867,7 +838,7 @@ final class HermesProfileStore: ObservableObject {
             .compactMap { envValues[$0] }
             .first(where: { !$0.isEmpty }) ?? ""
 
-        let auxiliaryTasks = ["vision", "web_extract", "compression", "approval", "session_search", "skills_hub", "mcp", "flush_memories"]
+        let auxiliaryTasks = HermesDomain.auxiliaryTasks
         let auxiliaryRoutes = auxiliaryTasks.map { task in
             HermesRoutingSummary.AuxiliaryRoute(
                 id: task,
@@ -930,16 +901,7 @@ final class HermesProfileStore: ObservableObject {
         let customProviders = parseCustomProviders(from: rawConfig)
         let customProviderNames = customProviders.map(\.name)
 
-        let auxiliaryTasks = [
-            "vision",
-            "web_extract",
-            "compression",
-            "approval",
-            "session_search",
-            "skills_hub",
-            "mcp",
-            "flush_memories"
-        ]
+        let auxiliaryTasks = HermesDomain.auxiliaryTasks
         let auxiliaryRoutes = auxiliaryTasks.map { task in
             HermesMultiAISummary.AuxiliaryRoute(
                 id: task,
