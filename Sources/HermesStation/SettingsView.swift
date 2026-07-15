@@ -574,6 +574,11 @@ struct SettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(gatewayStore.isBusy)
 
+                    Button("问助手") {
+                        selectedTab = .assistant
+                    }
+                    .help("用自然语言诊断/优化本站，助手给出提议后你审批执行")
+
                     Button("Doctor --fix") {
                         gatewayStore.runDoctorFix()
                     }

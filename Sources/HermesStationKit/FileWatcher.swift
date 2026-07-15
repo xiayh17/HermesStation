@@ -26,26 +26,34 @@ public final class FileWatcher: @unchecked Sendable {
     }
 
     deinit {
-        stop()
+        // 同步清理，绝不在析构期 dispatch 捕获 self 的 block（否则 self 会在 deinit
+        // 后被 async block 强引用，触发 "deallocated with non-zero retain count"）。
+        // 此时不会有 in-flight 的 strong-self block（其余 async 均 [weak self]），queue 空闲，直接取消安全。
+        isCancelled = true
+        for source in directorySources.values { source.cancel() }
+        for source in fileSources.values { source.cancel() }
+        debounceWorkItem?.cancel()
     }
 
     /// 设置监听集合（覆盖式）。不存在的路径会在其父目录出现事件时自动补挂。
     public func watch(directories: [URL], files: [URL]) {
-        queue.async { [self] in
-            directoryPaths = Set(directories.map(\.path))
-            filePaths = Set(files.map(\.path))
-            rebuildSources()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.directoryPaths = Set(directories.map(\.path))
+            self.filePaths = Set(files.map(\.path))
+            self.rebuildSources()
         }
     }
 
     public func stop() {
-        queue.async { [self] in
-            isCancelled = true
-            for source in directorySources.values { source.cancel() }
-            for source in fileSources.values { source.cancel() }
-            directorySources.removeAll()
-            fileSources.removeAll()
-            debounceWorkItem?.cancel()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.isCancelled = true
+            for source in self.directorySources.values { source.cancel() }
+            for source in self.fileSources.values { source.cancel() }
+            self.directorySources.removeAll()
+            self.fileSources.removeAll()
+            self.debounceWorkItem?.cancel()
         }
     }
 
