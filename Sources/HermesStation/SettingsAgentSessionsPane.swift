@@ -1,4 +1,5 @@
 import SwiftUI
+import HermesStationKit
 
 struct SettingsAgentSessionsPane: View {
     let activeCount: Int

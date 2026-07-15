@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 struct PlatformConfigField: Identifiable, Equatable {
     let id = UUID()

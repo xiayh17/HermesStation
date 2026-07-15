@@ -1,4 +1,5 @@
 import SwiftUI
+import HermesStationKit
 
 struct SettingsMemoryPane: View {
     let entries: [MemoryCatalogEntry]

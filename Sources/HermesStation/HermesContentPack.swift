@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 struct HermesContentPackSnapshot: Hashable {
     let steps: [HermesResearchPackStep]

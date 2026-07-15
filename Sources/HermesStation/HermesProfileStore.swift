@@ -1,93 +1,6 @@
 import Foundation
 import Combine
-
-enum ProviderAuthType: Equatable {
-    case apiKey
-    case oauth
-    case mixed
-}
-
-struct HermesProviderDescriptor: Identifiable, Equatable {
-    let id: String
-    let displayName: String
-    let apiKeyEnvVars: [String]
-    let baseURLEnvVar: String?
-    let authType: ProviderAuthType
-
-    var primaryAPIKeyEnvVar: String? {
-        apiKeyEnvVars.first
-    }
-
-    var apiKeyStorageDescription: String {
-        if let envVar = primaryAPIKeyEnvVar {
-            return ".env → \(envVar)"
-        }
-        return "Managed outside .env via auth/login"
-    }
-
-    var baseURLStorageDescription: String {
-        if id == "custom" {
-            return "config.yaml → model.base_url"
-        }
-        if let envVar = baseURLEnvVar {
-            return ".env → \(envVar)"
-        }
-        return "config.yaml → model.base_url"
-    }
-
-    static let knownProviders: [HermesProviderDescriptor] = [
-        .init(id: "custom", displayName: "Custom / OpenAI-compatible", apiKeyEnvVars: ["OPENAI_API_KEY"], baseURLEnvVar: nil, authType: .apiKey),
-        .init(id: "openrouter", displayName: "OpenRouter", apiKeyEnvVars: ["OPENROUTER_API_KEY"], baseURLEnvVar: "OPENROUTER_BASE_URL", authType: .apiKey),
-        .init(id: "anthropic", displayName: "Anthropic", apiKeyEnvVars: ["ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"], baseURLEnvVar: nil, authType: .apiKey),
-        .init(id: "gemini", displayName: "Google AI Studio", apiKeyEnvVars: ["GOOGLE_API_KEY", "GEMINI_API_KEY"], baseURLEnvVar: "GEMINI_BASE_URL", authType: .apiKey),
-        .init(id: "zai", displayName: "Z.AI / GLM", apiKeyEnvVars: ["GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"], baseURLEnvVar: "GLM_BASE_URL", authType: .apiKey),
-        .init(id: "kimi-coding", displayName: "Kimi / Moonshot", apiKeyEnvVars: ["KIMI_API_KEY"], baseURLEnvVar: "KIMI_BASE_URL", authType: .apiKey),
-        .init(id: "minimax", displayName: "MiniMax", apiKeyEnvVars: ["MINIMAX_API_KEY"], baseURLEnvVar: "MINIMAX_BASE_URL", authType: .apiKey),
-        .init(id: "minimax-cn", displayName: "MiniMax (China)", apiKeyEnvVars: ["MINIMAX_CN_API_KEY"], baseURLEnvVar: "MINIMAX_CN_BASE_URL", authType: .apiKey),
-        .init(id: "alibaba", displayName: "Alibaba / DashScope", apiKeyEnvVars: ["DASHSCOPE_API_KEY"], baseURLEnvVar: "DASHSCOPE_BASE_URL", authType: .apiKey),
-        .init(id: "xai", displayName: "xAI", apiKeyEnvVars: ["XAI_API_KEY"], baseURLEnvVar: "XAI_BASE_URL", authType: .apiKey),
-        .init(id: "ai-gateway", displayName: "AI Gateway", apiKeyEnvVars: ["AI_GATEWAY_API_KEY"], baseURLEnvVar: "AI_GATEWAY_BASE_URL", authType: .apiKey),
-        .init(id: "opencode-zen", displayName: "OpenCode Zen", apiKeyEnvVars: ["OPENCODE_ZEN_API_KEY"], baseURLEnvVar: "OPENCODE_ZEN_BASE_URL", authType: .apiKey),
-        .init(id: "opencode-go", displayName: "OpenCode Go", apiKeyEnvVars: ["OPENCODE_GO_API_KEY"], baseURLEnvVar: "OPENCODE_GO_BASE_URL", authType: .apiKey),
-        .init(id: "kilocode", displayName: "Kilo Code", apiKeyEnvVars: ["KILOCODE_API_KEY"], baseURLEnvVar: "KILOCODE_BASE_URL", authType: .apiKey),
-        .init(id: "huggingface", displayName: "Hugging Face", apiKeyEnvVars: ["HF_TOKEN"], baseURLEnvVar: "HF_BASE_URL", authType: .apiKey),
-        .init(id: "xiaomi", displayName: "Xiaomi MiMo", apiKeyEnvVars: ["XIAOMI_API_KEY"], baseURLEnvVar: "XIAOMI_BASE_URL", authType: .apiKey),
-        .init(id: "nous", displayName: "Nous Portal", apiKeyEnvVars: [], baseURLEnvVar: nil, authType: .oauth),
-        .init(id: "openai-codex", displayName: "OpenAI Codex", apiKeyEnvVars: [], baseURLEnvVar: nil, authType: .oauth),
-        .init(id: "qwen-oauth", displayName: "Qwen OAuth", apiKeyEnvVars: [], baseURLEnvVar: nil, authType: .oauth),
-        .init(id: "copilot", displayName: "GitHub Copilot", apiKeyEnvVars: ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"], baseURLEnvVar: nil, authType: .mixed),
-        .init(id: "copilot-acp", displayName: "GitHub Copilot ACP", apiKeyEnvVars: [], baseURLEnvVar: "COPILOT_ACP_BASE_URL", authType: .apiKey),
-        .init(id: "arcee", displayName: "Arcee AI", apiKeyEnvVars: ["ARCEEAI_API_KEY"], baseURLEnvVar: "ARCEEAI_BASE_URL", authType: .apiKey),
-    ]
-
-    private static let aliases: [String: String] = [
-        "openai": "custom",
-        "openai-compatible": "custom",
-        "openai compatible": "custom",
-        "openai_compatible": "custom",
-        "google": "gemini",
-        "google-ai-studio": "gemini",
-        "google ai studio": "gemini",
-        "glm": "zai",
-        "z.ai": "zai",
-        "moonshot": "kimi-coding",
-        "kimi": "kimi-coding",
-        "dashscope": "alibaba",
-        "minimax_china": "minimax-cn",
-        "minimax-china": "minimax-cn"
-    ]
-
-    static func resolve(_ providerID: String) -> HermesProviderDescriptor? {
-        let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let canonical = aliases[normalized] ?? normalized
-        return knownProviders.first { $0.id == canonical }
-    }
-
-    static func suggestedCanonicalID(for providerID: String) -> String? {
-        let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return aliases[normalized]
-    }
-}
+import HermesStationKit
 
 struct HermesProfileDraft: Equatable {
     var provider: String
@@ -1136,172 +1049,31 @@ final class HermesProfileStore: ObservableObject {
         }
     }
 
+    // MARK: - Parsing (delegated to HermesStationKit.HermesConfigParser)
+
     nonisolated static func parseConfigValues(from url: URL) -> [String: String] {
-        guard let content = readText(at: url) else { return [:] }
-
-        var values: [String: String] = [:]
-        var sections: [(indent: Int, key: String)] = []
-
-        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine)
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-
-            let indent = line.prefix { $0 == " " }.count
-            guard let colon = trimmed.firstIndex(of: ":") else { continue }
-
-            let key = String(trimmed[..<colon]).trimmingCharacters(in: .whitespaces)
-            let valueStart = trimmed.index(after: colon)
-            let rawValue = String(trimmed[valueStart...]).trimmingCharacters(in: .whitespaces)
-
-            while let last = sections.last, indent <= last.indent {
-                sections.removeLast()
-            }
-
-            if rawValue.isEmpty {
-                sections.append((indent, key))
-                continue
-            }
-
-            let path = (sections.map(\.key) + [key]).joined(separator: ".")
-            values[path] = cleanValue(rawValue)
-        }
-
-        return values
+        HermesConfigParser.configValues(from: url)
     }
 
     nonisolated static func parseEnvValues(from url: URL) -> [String: String] {
-        guard let content = readText(at: url) else { return [:] }
-
-        var values: [String: String] = [:]
-        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let key = parts.first else { continue }
-            let value = parts.count > 1 ? String(parts[1]) : ""
-            values[String(key)] = cleanValue(value)
-        }
-        return values
+        HermesConfigParser.envValues(from: url)
     }
 
     nonisolated private static func readText(at url: URL) -> String? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        if let text = try? String(contentsOf: url, encoding: .utf8) {
-            return text
-        }
-        return try? String(contentsOf: url, encoding: .isoLatin1)
+        HermesConfigParser.readText(at: url)
     }
 
     nonisolated private static func parseCustomProviders(from rawConfig: String) -> [HermesMultiAISummary.CustomProvider] {
-        let lines = rawConfig.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var insideSection = false
-        var sectionIndent = 0
-        var providers: [HermesMultiAISummary.CustomProvider] = []
-        var currentName = ""
-        var currentBaseURL = ""
-        var currentAPIKey = ""
-
-        func flushCurrent() {
-            let name = currentName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return }
-            providers.append(
-                HermesMultiAISummary.CustomProvider(
-                    id: name,
-                    name: name,
-                    baseURL: currentBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-                    apiKey: currentAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
-            )
-            currentName = ""
-            currentBaseURL = ""
-            currentAPIKey = ""
+        HermesConfigParser.customProviders(fromConfigText: rawConfig).map {
+            HermesMultiAISummary.CustomProvider(id: $0.name, name: $0.name, baseURL: $0.baseURL, apiKey: $0.apiKey)
         }
-
-        func assign(key: String, value: String) {
-            switch key.trimmingCharacters(in: .whitespacesAndNewlines) {
-            case "name":
-                currentName = cleanValue(value)
-            case "base_url":
-                currentBaseURL = cleanValue(value)
-            case "api_key":
-                currentAPIKey = cleanValue(value)
-            default:
-                break
-            }
-        }
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty || trimmed.hasPrefix("#") {
-                continue
-            }
-
-            let indent = line.prefix { $0 == " " }.count
-
-            if !insideSection {
-                if trimmed == "custom_providers:" {
-                    insideSection = true
-                    sectionIndent = indent
-                }
-                continue
-            }
-
-            if indent <= sectionIndent {
-                flushCurrent()
-                break
-            }
-
-            let itemBody: String
-            if trimmed.hasPrefix("- ") {
-                flushCurrent()
-                itemBody = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-            } else {
-                itemBody = trimmed
-            }
-
-            guard let colon = itemBody.firstIndex(of: ":") else {
-                continue
-            }
-            let key = String(itemBody[..<colon])
-            let rawValue = String(itemBody[itemBody.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
-            assign(key: key, value: rawValue)
-        }
-
-        if insideSection {
-            flushCurrent()
-        }
-
-        var seen: Set<String> = []
-        return providers.filter { provider in
-            guard !seen.contains(provider.name) else { return false }
-            seen.insert(provider.name)
-            return true
-        }
-        .sorted { $0.name < $1.name }
-    }
-
-    nonisolated private static func cleanValue(_ raw: String) -> String {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.count >= 2 else { return value }
-        if (value.hasPrefix("\"") && value.hasSuffix("\"")) || (value.hasPrefix("'") && value.hasSuffix("'")) {
-            return String(value.dropFirst().dropLast())
-        }
-        return value
     }
 
     nonisolated private static func parseBoolean(_ raw: String?) -> Bool {
-        guard let raw else { return false }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "1", "true", "yes", "on":
-            return true
-        default:
-            return false
-        }
+        HermesConfigParser.parseBoolean(raw)
     }
 
     nonisolated private static func parseInteger(_ raw: String?) -> Int? {
-        guard let raw else { return nil }
-        return Int(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        HermesConfigParser.parseInteger(raw)
     }
 }

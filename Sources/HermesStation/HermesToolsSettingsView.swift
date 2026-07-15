@@ -1,4 +1,5 @@
 import SwiftUI
+import HermesStationKit
 
 private struct HermesToolPlatformOption: Identifiable, Hashable {
     let id: String

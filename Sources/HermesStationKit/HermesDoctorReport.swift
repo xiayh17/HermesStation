@@ -1,6 +1,6 @@
 import Foundation
 
-enum HermesDoctorReportStatus: String, Equatable {
+public enum HermesDoctorReportStatus: String, Equatable, Sendable {
     case clean
     case fixed
     case needsAttention
@@ -8,7 +8,7 @@ enum HermesDoctorReportStatus: String, Equatable {
     case unknown
 }
 
-enum HermesDoctorCheckState: String, Equatable {
+public enum HermesDoctorCheckState: String, Equatable, Sendable {
     case ok
     case warning
     case failure
@@ -16,25 +16,58 @@ enum HermesDoctorCheckState: String, Equatable {
     case fixed
 }
 
-struct HermesDoctorCheck: Identifiable, Equatable {
-    let id: String
-    let section: String
-    let title: String
-    let detail: String?
-    let state: HermesDoctorCheckState
+public struct HermesDoctorCheck: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let section: String
+    public let title: String
+    public let detail: String?
+    public let state: HermesDoctorCheckState
+
+    public init(id: String, section: String, title: String, detail: String?, state: HermesDoctorCheckState) {
+        self.id = id
+        self.section = section
+        self.title = title
+        self.detail = detail
+        self.state = state
+    }
 }
 
-struct HermesDoctorReport: Equatable {
-    let ranAt: Date
-    let profileName: String
-    let exitStatus: Int32
-    let summary: String
-    let fixedCount: Int
-    let issueCount: Int
-    let checks: [HermesDoctorCheck]
-    let rawOutput: String
+/// 解析 `hermes doctor` 的人类可读输出。
+///
+/// ⚠️ 已知债务：这是按 Unicode 字形（◆ ✓ ⚠ ✗ →）和英文短语解析 CLI 文本，
+/// 属于契约优先级的第 3 级（见 docs/REFACTOR_PLAN.md §3.3）。它被集中在 Kit 并由
+/// golden tests 锁定；一旦上游提供 `doctor --json`（见 docs/UPSTREAM.md）应整体删除。
+public struct HermesDoctorReport: Equatable, Sendable {
+    public let ranAt: Date
+    public let profileName: String
+    public let exitStatus: Int32
+    public let summary: String
+    public let fixedCount: Int
+    public let issueCount: Int
+    public let checks: [HermesDoctorCheck]
+    public let rawOutput: String
 
-    var status: HermesDoctorReportStatus {
+    public init(
+        ranAt: Date,
+        profileName: String,
+        exitStatus: Int32,
+        summary: String,
+        fixedCount: Int,
+        issueCount: Int,
+        checks: [HermesDoctorCheck],
+        rawOutput: String
+    ) {
+        self.ranAt = ranAt
+        self.profileName = profileName
+        self.exitStatus = exitStatus
+        self.summary = summary
+        self.fixedCount = fixedCount
+        self.issueCount = issueCount
+        self.checks = checks
+        self.rawOutput = rawOutput
+    }
+
+    public var status: HermesDoctorReportStatus {
         if exitStatus != 0 {
             return .failed
         }
@@ -50,7 +83,7 @@ struct HermesDoctorReport: Equatable {
         return .clean
     }
 
-    var keyChecks: [HermesDoctorCheck] {
+    public var keyChecks: [HermesDoctorCheck] {
         let highlighted = checks.filter { check in
             switch check.state {
             case .ok:
@@ -66,7 +99,7 @@ struct HermesDoctorReport: Equatable {
         return highlighted.isEmpty ? Array(checks.prefix(6)) : highlighted
     }
 
-    static func parse(
+    public static func parse(
         output: String,
         exitStatus: Int32,
         profileName: String,

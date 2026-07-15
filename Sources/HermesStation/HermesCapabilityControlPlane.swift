@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 enum HermesCapabilityDomain: String, CaseIterable, Identifiable {
     case identity

@@ -1,4 +1,5 @@
 import SwiftUI
+import HermesStationKit
 
 private struct HermesCronSchedule: Codable, Hashable {
     let kind: String?

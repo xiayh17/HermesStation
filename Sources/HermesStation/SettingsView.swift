@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import HermesStationKit
 
 private enum SettingsTab: Hashable, CaseIterable {
     case station

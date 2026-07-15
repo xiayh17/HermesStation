@@ -1,4 +1,5 @@
 import SwiftUI
+import HermesStationKit
 
 struct HoverPlate: ViewModifier {
     @State private var isHovering = false

@@ -7,103 +7,231 @@ private struct SQLiteFileSignature: Equatable {
     let size: UInt64
 }
 
-struct SessionRow: Identifiable {
-    let id: String
-    let title: String
-    let updatedAt: String
-    let transcriptURL: URL
+public struct SessionRow: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let updatedAt: String
+    public let transcriptURL: URL
+
+    public init(id: String, title: String, updatedAt: String, transcriptURL: URL) {
+        self.id = id
+        self.title = title
+        self.updatedAt = updatedAt
+        self.transcriptURL = transcriptURL
+    }
 }
 
-struct SessionSummary {
-    let totalCount: Int
-    let recent: [SessionRow]
+public struct SessionSummary: Sendable {
+    public let totalCount: Int
+    public let recent: [SessionRow]
+
+    public init(totalCount: Int, recent: [SessionRow]) {
+        self.totalCount = totalCount
+        self.recent = recent
+    }
 }
 
-struct AgentSessionRow: Identifiable, Equatable {
-    let id: String
-    let title: String
-    let source: String
-    let model: String
-    let startedAt: Double
-    let startedAtText: String
-    let endedAtText: String
-    let statusText: String
-    let endReason: String
-    let messageCount: Int
-    let toolCallCount: Int
-    let inputTokens: Int
-    let outputTokens: Int
-    let estimatedCostText: String
-    let transcriptURL: URL
-    let isActive: Bool
+public struct AgentSessionRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let source: String
+    public let model: String
+    public let startedAt: Double
+    public let startedAtText: String
+    public let endedAtText: String
+    public let statusText: String
+    public let endReason: String
+    public let messageCount: Int
+    public let toolCallCount: Int
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let estimatedCostText: String
+    public let transcriptURL: URL
+    public let isActive: Bool
+
+    public init(
+        id: String,
+        title: String,
+        source: String,
+        model: String,
+        startedAt: Double,
+        startedAtText: String,
+        endedAtText: String,
+        statusText: String,
+        endReason: String,
+        messageCount: Int,
+        toolCallCount: Int,
+        inputTokens: Int,
+        outputTokens: Int,
+        estimatedCostText: String,
+        transcriptURL: URL,
+        isActive: Bool
+    ) {
+        self.id = id
+        self.title = title
+        self.source = source
+        self.model = model
+        self.startedAt = startedAt
+        self.startedAtText = startedAtText
+        self.endedAtText = endedAtText
+        self.statusText = statusText
+        self.endReason = endReason
+        self.messageCount = messageCount
+        self.toolCallCount = toolCallCount
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.estimatedCostText = estimatedCostText
+        self.transcriptURL = transcriptURL
+        self.isActive = isActive
+    }
 }
 
-struct AgentSessionSummary {
-    let totalCount: Int
-    let activeCount: Int
-    let rows: [AgentSessionRow]
+public struct AgentSessionSummary: Sendable {
+    public let totalCount: Int
+    public let activeCount: Int
+    public let rows: [AgentSessionRow]
 
-    static let empty = AgentSessionSummary(totalCount: 0, activeCount: 0, rows: [])
+    public init(totalCount: Int, activeCount: Int, rows: [AgentSessionRow]) {
+        self.totalCount = totalCount
+        self.activeCount = activeCount
+        self.rows = rows
+    }
+
+    public static let empty = AgentSessionSummary(totalCount: 0, activeCount: 0, rows: [])
 }
 
-struct UsageTotals: Equatable {
-    let sessionCount: Int
-    let inputTokens: Int
-    let outputTokens: Int
-    let toolCallCount: Int
-    let totalCostUSD: Double
+public struct UsageTotals: Equatable, Sendable {
+    public let sessionCount: Int
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let toolCallCount: Int
+    public let totalCostUSD: Double
 
-    static let empty = UsageTotals(sessionCount: 0, inputTokens: 0, outputTokens: 0, toolCallCount: 0, totalCostUSD: 0)
+    public init(sessionCount: Int, inputTokens: Int, outputTokens: Int, toolCallCount: Int, totalCostUSD: Double) {
+        self.sessionCount = sessionCount
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.toolCallCount = toolCallCount
+        self.totalCostUSD = totalCostUSD
+    }
 
-    var totalTokens: Int {
+    public static let empty = UsageTotals(sessionCount: 0, inputTokens: 0, outputTokens: 0, toolCallCount: 0, totalCostUSD: 0)
+
+    public var totalTokens: Int {
         inputTokens + outputTokens
     }
 }
 
-struct ModelUsageRow: Identifiable, Equatable {
-    let id: String
-    let model: String
-    let provider: String
-    let source: String
-    let sessionCount: Int
-    let inputTokens: Int
-    let outputTokens: Int
-    let toolCallCount: Int
-    let totalCostUSD: Double
-    let lastUsedAt: Double
-    let lastUsedText: String
+public struct ModelUsageRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let model: String
+    public let provider: String
+    public let source: String
+    public let sessionCount: Int
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let toolCallCount: Int
+    public let totalCostUSD: Double
+    public let lastUsedAt: Double
+    public let lastUsedText: String
 
-    var totalTokens: Int {
+    public init(
+        id: String,
+        model: String,
+        provider: String,
+        source: String,
+        sessionCount: Int,
+        inputTokens: Int,
+        outputTokens: Int,
+        toolCallCount: Int,
+        totalCostUSD: Double,
+        lastUsedAt: Double,
+        lastUsedText: String
+    ) {
+        self.id = id
+        self.model = model
+        self.provider = provider
+        self.source = source
+        self.sessionCount = sessionCount
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.toolCallCount = toolCallCount
+        self.totalCostUSD = totalCostUSD
+        self.lastUsedAt = lastUsedAt
+        self.lastUsedText = lastUsedText
+    }
+
+    public var totalTokens: Int {
         inputTokens + outputTokens
     }
 }
 
-struct UsageTimeBucket: Identifiable, Equatable {
-    let id: String
-    let bucketStart: Double
-    let sessionCount: Int
-    let inputTokens: Int
-    let outputTokens: Int
-    let toolCallCount: Int
-    let totalCostUSD: Double
+public struct UsageTimeBucket: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let bucketStart: Double
+    public let sessionCount: Int
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let toolCallCount: Int
+    public let totalCostUSD: Double
 
-    var totalTokens: Int {
+    public init(
+        id: String,
+        bucketStart: Double,
+        sessionCount: Int,
+        inputTokens: Int,
+        outputTokens: Int,
+        toolCallCount: Int,
+        totalCostUSD: Double
+    ) {
+        self.id = id
+        self.bucketStart = bucketStart
+        self.sessionCount = sessionCount
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.toolCallCount = toolCallCount
+        self.totalCostUSD = totalCostUSD
+    }
+
+    public var totalTokens: Int {
         inputTokens + outputTokens
     }
 }
 
-struct ModelUsageSummary: Equatable {
-    let last24Hours: UsageTotals
-    let last7Days: UsageTotals
-    let allTime: UsageTotals
-    let last24HourRows: [ModelUsageRow]
-    let last7DayRows: [ModelUsageRow]
-    let allTimeRows: [ModelUsageRow]
-    let last24HourBuckets: [UsageTimeBucket]
-    let last7DayBuckets: [UsageTimeBucket]
-    let allTimeBuckets: [UsageTimeBucket]
+public struct ModelUsageSummary: Equatable, Sendable {
+    public let last24Hours: UsageTotals
+    public let last7Days: UsageTotals
+    public let allTime: UsageTotals
+    public let last24HourRows: [ModelUsageRow]
+    public let last7DayRows: [ModelUsageRow]
+    public let allTimeRows: [ModelUsageRow]
+    public let last24HourBuckets: [UsageTimeBucket]
+    public let last7DayBuckets: [UsageTimeBucket]
+    public let allTimeBuckets: [UsageTimeBucket]
 
-    static let empty = ModelUsageSummary(
+    public init(
+        last24Hours: UsageTotals,
+        last7Days: UsageTotals,
+        allTime: UsageTotals,
+        last24HourRows: [ModelUsageRow],
+        last7DayRows: [ModelUsageRow],
+        allTimeRows: [ModelUsageRow],
+        last24HourBuckets: [UsageTimeBucket],
+        last7DayBuckets: [UsageTimeBucket],
+        allTimeBuckets: [UsageTimeBucket]
+    ) {
+        self.last24Hours = last24Hours
+        self.last7Days = last7Days
+        self.allTime = allTime
+        self.last24HourRows = last24HourRows
+        self.last7DayRows = last7DayRows
+        self.allTimeRows = allTimeRows
+        self.last24HourBuckets = last24HourBuckets
+        self.last7DayBuckets = last7DayBuckets
+        self.allTimeBuckets = allTimeBuckets
+    }
+
+    public static let empty = ModelUsageSummary(
         last24Hours: .empty,
         last7Days: .empty,
         allTime: .empty,
@@ -130,12 +258,12 @@ private enum UsageBucketGranularity {
     }
 }
 
-enum SQLiteSessionStore {
+public enum SQLiteSessionStore {
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var cachedAgents: (key: String, summary: AgentSessionSummary)?
     nonisolated(unsafe) private static var cachedUsage: (signature: SQLiteFileSignature, summary: ModelUsageSummary)?
 
-    static func load(from dbURL: URL, paths: HermesPaths) -> SessionSummary {
+    public static func load(from dbURL: URL, paths: HermesPaths) -> SessionSummary {
         let agents = loadAgents(from: dbURL, paths: paths)
         let recent = agents.rows.prefix(5).map {
             SessionRow(id: $0.id, title: $0.title, updatedAt: $0.startedAtText, transcriptURL: $0.transcriptURL)
@@ -143,7 +271,7 @@ enum SQLiteSessionStore {
         return SessionSummary(totalCount: agents.totalCount, recent: recent)
     }
 
-    static func loadAgents(from dbURL: URL, paths: HermesPaths) -> AgentSessionSummary {
+    public static func loadAgents(from dbURL: URL, paths: HermesPaths) -> AgentSessionSummary {
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             return .empty
         }
@@ -181,7 +309,7 @@ enum SQLiteSessionStore {
         return summary
     }
 
-    static func loadUsage(from dbURL: URL) -> ModelUsageSummary {
+    public static func loadUsage(from dbURL: URL) -> ModelUsageSummary {
         guard FileManager.default.fileExists(atPath: dbURL.path) else {
             return .empty
         }
@@ -501,10 +629,4 @@ enum SQLiteSessionStore {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
-
-    private static func optionalStringColumn(_ stmt: OpaquePointer?, index: Int32) -> String? {
-        guard sqlite3_column_type(stmt, index) != SQLITE_NULL else { return nil }
-        guard let ptr = sqlite3_column_text(stmt, index) else { return nil }
-        return String(cString: ptr)
-    }
 }

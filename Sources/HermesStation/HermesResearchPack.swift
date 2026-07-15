@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 enum HermesPackKind: String, Identifiable {
     case research
