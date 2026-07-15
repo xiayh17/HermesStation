@@ -154,36 +154,7 @@ enum HermesContentPackPlanner {
     }
 
     private static func loadToolStates(settings: AppSettings) async -> [String: Bool] {
-        do {
-            let result = try await CommandRunner.runHermes(settings, ["tools", "list", "--platform", "cli"])
-            guard result.status == 0 else { return [:] }
-            return parseToolStates(result.combinedOutput)
-        } catch {
-            return [:]
-        }
-    }
-
-    private static func parseToolStates(_ output: String) -> [String: Bool] {
-        var states: [String: Bool] = [:]
-
-        for rawLine in output.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
-            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-
-            if line.hasPrefix("✓ enabled") || line.contains("✓ enabled") {
-                let pieces = line.split(whereSeparator: \.isWhitespace)
-                if pieces.count >= 3 {
-                    states[String(pieces[2])] = true
-                }
-            } else if line.hasPrefix("✗ disabled") || line.contains("✗ disabled") {
-                let pieces = line.split(whereSeparator: \.isWhitespace)
-                if pieces.count >= 3 {
-                    states[String(pieces[2])] = false
-                }
-            }
-        }
-
-        return states
+        await HermesCLIAdapter(settings: settings).toolStates()
     }
 
     private static func hasImageProviderKey(envValues: [String: String]) -> Bool {

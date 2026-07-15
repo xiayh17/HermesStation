@@ -7,59 +7,11 @@ private struct HermesToolPlatformOption: Identifiable, Hashable {
     let icon: String
 }
 
-private struct HermesToolEntry: Identifiable, Hashable {
-    let id: String
-    let name: String
-    let label: String
-    let sectionTitle: String
-    let isEnabled: Bool
-
-    var detail: String {
-        label.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func parseList(_ output: String) -> [HermesToolEntry] {
-        var entries: [HermesToolEntry] = []
-        var currentSection = "Built-in toolsets"
-
-        for rawLine in output.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-
-            if line.hasSuffix(":") {
-                currentSection = String(line.dropLast())
-                continue
-            }
-
-            let pieces = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-            guard pieces.count == 4 else { continue }
-
-            let state = String(pieces[1]).lowercased()
-            let name = String(pieces[2])
-            let label = String(pieces[3])
-
-            guard state == "enabled" || state == "disabled" else { continue }
-
-            entries.append(
-                HermesToolEntry(
-                    id: name,
-                    name: name,
-                    label: label,
-                    sectionTitle: currentSection,
-                    isEnabled: state == "enabled"
-                )
-            )
-        }
-
-        return entries
-    }
-}
-
 struct HermesToolsSettingsView: View {
     let settings: AppSettings
 
     @State private var selectedPlatformID = "cli"
-    @State private var entries: [HermesToolEntry] = []
+    @State private var entries: [HermesToolsetEntry] = []
     @State private var selectedEntryID: String?
     @State private var isLoading = false
     @State private var isPerformingAction = false
@@ -77,7 +29,7 @@ struct HermesToolsSettingsView: View {
         return options
     }
 
-    private var selectedEntry: HermesToolEntry? {
+    private var selectedEntry: HermesToolsetEntry? {
         guard let selectedEntryID else { return entries.first }
         return entries.first(where: { $0.id == selectedEntryID }) ?? entries.first
     }
@@ -165,7 +117,7 @@ struct HermesToolsSettingsView: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func toolRow(_ entry: HermesToolEntry) -> some View {
+    private func toolRow(_ entry: HermesToolsetEntry) -> some View {
         Button {
             selectedEntryID = entry.id
         } label: {
@@ -279,20 +231,7 @@ struct HermesToolsSettingsView: View {
 
         Task {
             do {
-                let result = try await CommandRunner.runHermes(currentSettings, ["tools", "list", "--platform", platformID])
-                let output = result.combinedOutput
-
-                guard result.status == 0 else {
-                    await MainActor.run {
-                        entries = []
-                        selectedEntryID = nil
-                        statusMessage = "Failed to load Hermes tools: \(output.isEmpty ? "Unknown error" : output)"
-                        isLoading = false
-                    }
-                    return
-                }
-
-                let parsed = HermesToolEntry.parseList(output)
+                let parsed = try await HermesCLIAdapter(settings: currentSettings).toolsList(platform: platformID)
                 await MainActor.run {
                     entries = parsed
                     if let selectedEntryID, parsed.contains(where: { $0.id == selectedEntryID }) {
@@ -313,7 +252,7 @@ struct HermesToolsSettingsView: View {
         }
     }
 
-    private func setEnabled(for entry: HermesToolEntry, to enabled: Bool) {
+    private func setEnabled(for entry: HermesToolsetEntry, to enabled: Bool) {
         let currentSettings = settings
         let platformID = selectedPlatformID
 
@@ -322,8 +261,8 @@ struct HermesToolsSettingsView: View {
 
         Task {
             do {
-                let args = ["tools", enabled ? "enable" : "disable", "--platform", platformID, entry.name]
-                let result = try await CommandRunner.runHermes(currentSettings, args)
+                let result = try await HermesCLIAdapter(settings: currentSettings)
+                    .setToolset(entry.name, enabled: enabled, platform: platformID)
                 let output = result.combinedOutput
 
                 await MainActor.run {

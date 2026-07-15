@@ -13,6 +13,7 @@ final class GatewayStore: ObservableObject {
     let profileStore: HermesProfileStore
 
     private var timer: Timer?
+    private var fileWatcher: FileWatcher?
     private var refreshTask: Task<Void, Never>?
     private var isRefreshing = false
     private var pendingRefresh = false
@@ -26,12 +27,12 @@ final class GatewayStore: ObservableObject {
         self.updater = HermesUpdater(settings: settingsStore.settings)
         bindUpdater()
         refresh()
-        configureTimer()
+        configureMonitoring()
         settingsCancellable = settingsStore.$settings
             .sink { [weak self] _ in
                 self?.updater = HermesUpdater(settings: settingsStore.settings)
                 self?.bindUpdater()
-                self?.configureTimer()
+                self?.configureMonitoring()
                 self?.refresh()
             }
     }
@@ -297,89 +298,23 @@ final class GatewayStore: ObservableObject {
     ) {
         let trimmedProviderID = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trimmedBaseURL = desiredBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedProviderID.isEmpty, !trimmedBaseURL.isEmpty else {
             snapshot.lastCommandOutput = "Missing provider or target base URL for auth pool sync."
             return
         }
 
+        let store = CredentialStore(
+            authStoreURL: paths.authStore,
+            backupDirectory: Self.credentialBackupDirectory(profileName: settingsStore.settings.profileName)
+        )
         do {
-            var root: [String: Any] = [:]
-            if FileManager.default.fileExists(atPath: paths.authStore.path),
-               let data = try? Data(contentsOf: paths.authStore),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                root = json
-            }
-
-            var credentialPool = root["credential_pool"] as? [String: Any] ?? [:]
-            var entries = credentialPool[trimmedProviderID] as? [[String: Any]] ?? []
-            let descriptor = HermesProviderDescriptor.resolve(trimmedProviderID)
-            let envVarCandidates = Set(descriptor?.apiKeyEnvVars ?? [])
-            let sourceCandidates = Set(envVarCandidates.map { "env:\($0)" })
-
-            var updated = false
-            var matchedEntry = false
-
-            for index in entries.indices {
-                let source = (entries[index]["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let label = (entries[index]["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let shouldUpdate = sourceCandidates.contains(source) || envVarCandidates.contains(label)
-                guard shouldUpdate else { continue }
-                matchedEntry = true
-
-                let currentBaseURL = (entries[index]["base_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if currentBaseURL != trimmedBaseURL {
-                    entries[index]["base_url"] = trimmedBaseURL
-                    updated = true
-                }
-                if let primaryEnvVar = descriptor?.primaryAPIKeyEnvVar {
-                    if label.isEmpty {
-                        entries[index]["label"] = primaryEnvVar
-                        updated = true
-                    }
-                    if source.isEmpty {
-                        entries[index]["source"] = "env:\(primaryEnvVar)"
-                        updated = true
-                    }
-                }
-                if !trimmedAPIKey.isEmpty && (entries[index]["access_token"] as? String ?? "").isEmpty {
-                    entries[index]["access_token"] = trimmedAPIKey
-                    updated = true
-                }
-            }
-
-            if !matchedEntry, let primaryEnvVar = descriptor?.primaryAPIKeyEnvVar, !trimmedAPIKey.isEmpty {
-                let nextPriority = entries.compactMap { $0["priority"] as? Int }.max().map { $0 + 1 } ?? 0
-                entries.append([
-                    "id": String(UUID().uuidString.prefix(6)).lowercased(),
-                    "label": primaryEnvVar,
-                    "auth_type": "api_key",
-                    "priority": nextPriority,
-                    "source": "env:\(primaryEnvVar)",
-                    "access_token": trimmedAPIKey,
-                    "base_url": trimmedBaseURL,
-                    "request_count": 0,
-                ])
-                updated = true
-            }
-
-            if !updated {
-                snapshot.lastCommandOutput = "Auth pool already matches \(trimmedBaseURL)."
-                if restartAfter {
-                    restartService()
-                }
-                refresh()
-                return
-            }
-
-            credentialPool[trimmedProviderID] = entries
-            root["version"] = root["version"] ?? 1
-            root["credential_pool"] = credentialPool
-            root["updated_at"] = ISO8601DateFormatter().string(from: Date())
-
-            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: paths.authStore, options: .atomic)
-            snapshot.lastCommandOutput = "Synced auth.json credential_pool[\(trimmedProviderID)] -> \(trimmedBaseURL)."
+            let outcome = try store.syncCredentialPoolBaseURL(
+                providerID: trimmedProviderID,
+                desiredBaseURL: trimmedBaseURL,
+                apiKey: apiKey,
+                descriptor: HermesProviderDescriptor.resolve(trimmedProviderID)
+            )
+            snapshot.lastCommandOutput = outcome.message
             refresh()
             if restartAfter {
                 restartService()
@@ -387,6 +322,11 @@ final class GatewayStore: ObservableObject {
         } catch {
             snapshot.lastCommandOutput = "Failed to sync auth.json: \(error.localizedDescription)"
         }
+    }
+
+    private static func credentialBackupDirectory(profileName: String) -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/HermesStation/backups/\(profileName)", directoryHint: .isDirectory)
     }
 
     func openWorkspace() {
@@ -678,10 +618,31 @@ final class GatewayStore: ObservableObject {
         HermesPaths(settings: settingsStore.settings)
     }
 
-    private func configureTimer() {
+    /// 事件驱动为主：文件变更立即刷新；30s 低频兜底轮询只为捕获纯进程级变化
+    /// （launchctl/ps 状态没有对应的本地文件事件，如网关硬崩溃）。
+    private func configureMonitoring() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: settingsStore.settings.refreshIntervalSeconds, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+
+        let paths = HermesPaths(settings: settingsStore.settings)
+        fileWatcher?.stop()
+        let watcher = FileWatcher { [weak self] in
+            Task { @MainActor in self?.refresh() }
+        }
+        watcher.watch(
+            directories: [paths.hermesHome, paths.cronDir, paths.sessionsDir],
+            files: [
+                paths.gatewayState,
+                paths.gatewayPID,
+                paths.configURL,
+                paths.envURL,
+                paths.authStore,
+                paths.stateDB,
+                URL(fileURLWithPath: paths.stateDB.path + "-wal"),
+            ]
+        )
+        fileWatcher = watcher
     }
 }
