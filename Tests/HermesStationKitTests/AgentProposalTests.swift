@@ -59,6 +59,25 @@ struct AgentProposalParserTests {
     }
 }
 
+@Suite("HermesChatRunner — chat -Q 元数据剥离")
+struct ChatMetadataStripTests {
+    @Test("剥离 session_id 行与 (empty) 占位")
+    func stripsMetadata() {
+        #expect(HermesChatRunner.stripChatMetadata("session_id: 20260715_x\n(empty)") == "")
+        #expect(HermesChatRunner.stripChatMetadata("session_id: abc\n```json\n{}\n```") == "```json\n{}\n```")
+        #expect(HermesChatRunner.stripChatMetadata("  \n\n") == "")
+    }
+
+    @Test("保留真实响应文本")
+    func keepsRealText() {
+        let out = "session_id: 1\n这是助手的回答\n{\"summary\":\"x\",\"actions\":[]}"
+        let stripped = HermesChatRunner.stripChatMetadata(out)
+        #expect(stripped.contains("这是助手的回答"))
+        #expect(stripped.contains("\"summary\""))
+        #expect(!stripped.contains("session_id"))
+    }
+}
+
 @Suite("ActionRisk — 审批门")
 struct ActionRiskTests {
     @Test("safe/low 免审批；medium/high 需审批")

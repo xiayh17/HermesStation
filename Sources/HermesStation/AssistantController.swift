@@ -53,7 +53,7 @@ final class AssistantController: ObservableObject {
         Task {
             do {
                 let context = StationAgentContext.build(settings: settings, snapshot: snapshot)
-                let runner = HermesZRunner(settings: settings)
+                let runner = HermesChatRunner(settings: settings)
                 let proposal = try await runner.proposeActions(userRequest: trimmed, context: context)
                 await MainActor.run {
                     self.proposal = proposal

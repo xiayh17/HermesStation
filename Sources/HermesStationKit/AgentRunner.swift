@@ -27,25 +27,48 @@ public protocol AgentRunner: Sendable {
     func proposeActions(userRequest: String, context: String) async throws -> AgentProposal
 }
 
-/// 用被管理的 Hermes 自身（`hermes -z PROMPT`）作为推理引擎——吃自己的狗粮，用户机器上零新依赖。
-public struct HermesZRunner: AgentRunner {
+/// 用被管理的 Hermes 自身作为推理引擎——吃自己的狗粮，用户机器上零新依赖。
+///
+/// 无头执行走 `hermes chat -q <prompt> -Q`（-q = 单次非交互查询，-Q = quiet，只输出最终响应）。
+/// 注：不同 hermes 版本的顶层 `-z PROMPT` 是 `chat -q` 的快捷别名，但并非所有已安装版本都有；
+/// `chat -q` 是最通用的无头入口（本机实测：launcher 指向的版本无 `-z`，有 `chat -q`）。
+public struct HermesChatRunner: AgentRunner {
     public let settings: AppSettings
-    public let timeout: TimeInterval
 
-    public init(settings: AppSettings, timeout: TimeInterval = 120) {
+    public init(settings: AppSettings) {
         self.settings = settings
-        self.timeout = timeout
     }
 
     public func proposeActions(userRequest: String, context: String) async throws -> AgentProposal {
         let prompt = StationAgentPrompt.build(userRequest: userRequest, context: context)
-        let result = try await CommandRunner.runHermes(settings, ["-z", prompt])
-        let output = result.combinedOutput
-        guard !output.isEmpty else { throw AgentRunnerError.emptyOutput }
+        let result = try await CommandRunner.runHermes(settings, ["chat", "-q", prompt, "-Q"])
+        let output = Self.stripChatMetadata(result.combinedOutput)
+        guard !output.isEmpty else {
+            throw AgentRunnerError.executableFailed(
+                "助手模型没有返回任何内容。当前网关可能处于 degraded 状态或主模型端点不可用——请先检查网关健康（状态页）或换一个可用的模型再试。"
+            )
+        }
         guard let proposal = AgentProposalParser.parse(output) else {
             throw AgentRunnerError.unparseable(output)
         }
         return proposal
+    }
+
+    /// 剥离 `hermes chat -Q` 输出里的会话元数据（`session_id: …` 行、`(empty)` 占位），
+    /// 只留下真正的模型响应文本供解析。
+    static func stripChatMetadata(_ raw: String) -> String {
+        raw
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String($0) }
+            .filter { line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.isEmpty { return false }
+                if t.hasPrefix("session_id:") { return false }
+                if t == "(empty)" { return false }
+                return true
+            }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
