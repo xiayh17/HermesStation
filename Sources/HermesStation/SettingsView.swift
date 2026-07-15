@@ -384,19 +384,9 @@ struct SettingsView: View {
     @State private var isCheckingModelHealth = false
     @State private var modelHealthFixMessage: String?
     @State private var newAliasName: String = ""
-    @State private var researchPackSnapshot: HermesResearchPackSnapshot?
-    @State private var contentPackSnapshot: HermesContentPackSnapshot?
-    @State private var isLoadingPacks = false
-    @State private var applyingPackKinds: Set<HermesPackKind> = []
-    @State private var inFlightPackStepIDs: Set<String> = []
-    @State private var packMessages: [HermesPackKind: String] = [:]
-    @State private var packReceipts: [String: HermesPackStepReceipt] = [:]
-    @State private var activePackSheet: HermesPackKind?
     @State private var agentSearchIndexTask: Task<Void, Never>?
     @State private var memoryReloadTask: Task<Void, Never>?
     @State private var skillReloadTask: Task<Void, Never>?
-    @State private var capabilityPacksTask: Task<Void, Never>?
-    @State private var capabilityPacksSignature: String?
     @State private var stationCapabilityCardsCache: [HermesCapabilityCard] = []
     @State private var stationCapabilityRecommendationsCache: [HermesCapabilityRecommendation] = []
     @State private var profileOverviewsCache: [HermesProfileOverview] = []
@@ -417,9 +407,6 @@ struct SettingsView: View {
         let base = AnyView(
             host
                 .frame(minWidth: 980, idealWidth: 1080, minHeight: 620, idealHeight: 720)
-                .sheet(item: $activePackSheet) { pack in
-                    packSheet(for: pack)
-                }
         )
 
         return base
@@ -439,7 +426,6 @@ struct SettingsView: View {
                 selectedPlatformInstanceID = nil
                 refreshPlatformInstances()
                 syncModelSelection()
-                capabilityPacksSignature = nil
                 refreshStationCapabilityData(force: true)
                 loadSelectedTabData(force: true)
             }
@@ -459,12 +445,10 @@ struct SettingsView: View {
                 refreshPlatformDiagnostics()
                 refreshProfileOverviews(force: true)
                 refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
             .onChange(of: stationDiagnosticsTrigger) { _, _ in
                 refreshPlatformDiagnostics()
                 refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
             .onChange(of: selectedTab) { _, _ in
                 loadSelectedTabData()
@@ -613,15 +597,6 @@ struct SettingsView: View {
                     summaryPill(title: "Ready", value: "\(stationCapabilityCards.filter { $0.readiness == .ready }.count)")
                     summaryPill(title: "Partial", value: "\(stationCapabilityCards.filter { $0.readiness == .partial }.count)")
                     summaryPill(title: "Watch", value: "\(stationCapabilityCards.filter { $0.readiness == .degraded || $0.readiness == .blocked }.count)")
-                    Spacer()
-                    Button("Research Pack") {
-                        activePackSheet = .research
-                    }
-                    .disabled(isLoadingPacks)
-                    Button("Content Pack") {
-                        activePackSheet = .content
-                    }
-                    .disabled(isLoadingPacks)
                 }
 
                 stationMultiAIControlPlaneCard
@@ -5015,75 +4990,6 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    @ViewBuilder
-    private func packSheet(for pack: HermesPackKind) -> some View {
-        switch pack {
-        case .research:
-            HermesPackSheetView(
-                icon: "magnifyingglass.circle.fill",
-                title: "Research Pack",
-                intro: "这一版会自动完成 HermesStation 已经能安全托管的研究能力改动：搜索后端、CLI toolsets、内置 research/document skills，以及 doctor 校准。需要外部密钥或第三方依赖的部分会单独列出来，不会偷偷修改。",
-                safeChangesDescription: "These steps are backed by Hermes CLI mutations and can be applied directly from HermesStation.",
-                whyText: "Research Pack 把“研究助手”压成一个具体本地状态：可用的搜索后端、启用的 web/browser 工具、启用的 research/document skills，以及 doctor-backed trust baseline。",
-                message: packMessages[.research],
-                isLoading: isLoadingPacks,
-                isApplyingAll: applyingPackKinds.contains(.research),
-                steps: researchPackSnapshot?.steps ?? [],
-                optionalUpgrades: researchPackSnapshot?.optionalUpgrades ?? [],
-                receipts: packReceipts,
-                inFlightStepIDs: inFlightPackStepIDs,
-                supportActions: [
-                    HermesPackSupportAction(id: "research-env", title: "Open .env") {
-                        profileStore.openEnvFile()
-                    },
-                    HermesPackSupportAction(id: "research-tools", title: "Open Tools") {
-                        selectedTab = .tools
-                        activePackSheet = nil
-                    },
-                    HermesPackSupportAction(id: "research-skills", title: "Open Skills") {
-                        selectedTab = .skills
-                        activePackSheet = nil
-                    }
-                ],
-                onRefresh: { loadCapabilityPacks(force: true) },
-                onApplyAll: applyResearchPackSafeChanges,
-                onApplyStep: applyResearchPackStep
-            )
-
-        case .content:
-            HermesPackSheetView(
-                icon: "paintpalette.fill",
-                title: "Content Pack",
-                intro: "这一版会自动补齐内容创作常用的 Hermes 基础能力：creative toolsets、内容 skills 和 doctor 校准。图像或高质量音频 provider 这类需要外部密钥的升级，会明确列成手动步骤。",
-                safeChangesDescription: "These steps are safe CLI-backed mutations that move Hermes from generic chat toward repeatable content output.",
-                whyText: "Content Pack 把“能产出”拆成可执行的配置面：image/tts/vision/skills toolsets、内容相关 skills，以及一条 doctor-backed trust path。",
-                message: packMessages[.content],
-                isLoading: isLoadingPacks,
-                isApplyingAll: applyingPackKinds.contains(.content),
-                steps: contentPackSnapshot?.steps ?? [],
-                optionalUpgrades: contentPackSnapshot?.optionalUpgrades ?? [],
-                receipts: packReceipts,
-                inFlightStepIDs: inFlightPackStepIDs,
-                supportActions: [
-                    HermesPackSupportAction(id: "content-env", title: "Open .env") {
-                        profileStore.openEnvFile()
-                    },
-                    HermesPackSupportAction(id: "content-models", title: "Open Models") {
-                        selectedTab = .model
-                        activePackSheet = nil
-                    },
-                    HermesPackSupportAction(id: "content-skills", title: "Open Skills") {
-                        selectedTab = .skills
-                        activePackSheet = nil
-                    }
-                ],
-                onRefresh: { loadCapabilityPacks(force: true) },
-                onApplyAll: applyContentPackSafeChanges,
-                onApplyStep: applyContentPackStep
-            )
-        }
-    }
-
     private func stationLatestRequestDumpCard(_ dump: LatestRequestDumpSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -5875,10 +5781,8 @@ struct SettingsView: View {
             } else {
                 selectedTab = .general
             }
-        case "research":
-            activePackSheet = .research
-        case "content":
-            activePackSheet = .content
+        case "research", "content":
+            selectedTab = .assistant
         case "automation":
             if recommendation.actionTitle == "Open Platforms" {
                 selectedTab = .platforms
@@ -5889,159 +5793,6 @@ struct SettingsView: View {
             gatewayStore.runDoctorFix()
         default:
             selectedTab = .station
-        }
-    }
-
-    private func loadCapabilityPacks(force: Bool = false) {
-        guard force || selectedTab == .station || activePackSheet != nil else { return }
-
-        let settingsID = settingsStore.settings.id
-        let currentSettings = settingsStore.settings
-        let currentSkills = skillEntries
-        let currentDoctor = gatewayStore.snapshot.doctorReport
-        let signature = capabilityPacksInputSignature(
-            settings: currentSettings,
-            skills: currentSkills,
-            doctorReport: currentDoctor
-        )
-
-        guard force || capabilityPacksSignature != signature else { return }
-        capabilityPacksSignature = signature
-
-        capabilityPacksTask?.cancel()
-        isLoadingPacks = true
-
-        capabilityPacksTask = Task(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-
-            let researchSnapshot = await HermesResearchPackPlanner.load(
-                settings: currentSettings,
-                skillEntries: currentSkills,
-                doctorReport: currentDoctor
-            )
-            guard !Task.isCancelled else { return }
-            let contentSnapshot = await HermesContentPackPlanner.load(
-                settings: currentSettings,
-                skillEntries: currentSkills,
-                doctorReport: currentDoctor
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard settingsStore.settings.id == settingsID else { return }
-                researchPackSnapshot = researchSnapshot
-                contentPackSnapshot = contentSnapshot
-                isLoadingPacks = false
-            }
-        }
-    }
-
-    private func capabilityPacksInputSignature(
-        settings: AppSettings,
-        skills: [SkillCatalogEntry],
-        doctorReport: HermesDoctorReport?
-    ) -> String {
-        let skillState = skills
-            .map { "\($0.identifier):\($0.isEnabled):\($0.hash ?? "")" }
-            .sorted()
-            .joined(separator: ",")
-        let doctorState = doctorReport.map { "\($0.status.rawValue):\($0.ranAt.timeIntervalSinceReferenceDate)" } ?? "no-doctor"
-        return [
-            settings.id.uuidString,
-            settings.profileName,
-            settings.projectRootPath,
-            settings.launcherPath,
-            skillState,
-            doctorState
-        ].joined(separator: "|")
-    }
-
-    private func applyResearchPackSafeChanges() {
-        guard let snapshot = researchPackSnapshot, !applyingPackKinds.contains(.research) else { return }
-        applyPack(kind: .research) {
-            try await HermesResearchPackPlanner.applySafeChanges(settings: settingsStore.settings, snapshot: snapshot)
-        }
-    }
-
-    private func applyContentPackSafeChanges() {
-        guard let snapshot = contentPackSnapshot, !applyingPackKinds.contains(.content) else { return }
-        applyPack(kind: .content) {
-            try await HermesContentPackPlanner.applySafeChanges(settings: settingsStore.settings, snapshot: snapshot)
-        }
-    }
-
-    private func applyResearchPackStep(_ step: HermesResearchPackStep) {
-        applyPackStep(kind: .research, step: step)
-    }
-
-    private func applyContentPackStep(_ step: HermesResearchPackStep) {
-        applyPackStep(kind: .content, step: step)
-    }
-
-    private func applyPackStep(kind: HermesPackKind, step: HermesResearchPackStep) {
-        guard step.canRunIndividually, !inFlightPackStepIDs.contains(step.id) else { return }
-        inFlightPackStepIDs.insert(step.id)
-        packMessages[kind] = nil
-
-        Task {
-            do {
-                let receipt = try await HermesPackExecutor.apply(step: step, settings: settingsStore.settings)
-                await MainActor.run {
-                    inFlightPackStepIDs.remove(step.id)
-                    packReceipts[step.id] = receipt
-                    packMessages[kind] = receipt.summary
-                    reloadSkillEntries()
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            } catch {
-                await MainActor.run {
-                    inFlightPackStepIDs.remove(step.id)
-                    packReceipts[step.id] = HermesPackStepReceipt(
-                        id: "\(step.id)-failure-\(UUID().uuidString)",
-                        stepID: step.id,
-                        status: .failure,
-                        summary: "Failed to run \(step.title).",
-                        output: error.localizedDescription,
-                        ranAt: Date()
-                    )
-                    packMessages[kind] = "Failed to run \(step.title): \(error.localizedDescription)"
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            }
-        }
-    }
-
-    private func applyPack(
-        kind: HermesPackKind,
-        task: @escaping () async throws -> [HermesPackStepReceipt]
-    ) {
-        guard !applyingPackKinds.contains(kind) else { return }
-        applyingPackKinds.insert(kind)
-        packMessages[kind] = nil
-
-        Task {
-            do {
-                let receipts = try await task()
-                await MainActor.run {
-                    for receipt in receipts {
-                        packReceipts[receipt.stepID] = receipt
-                    }
-                    packMessages[kind] = receipts.map(\.summary).joined(separator: "\n\n")
-                    applyingPackKinds.remove(kind)
-                    reloadSkillEntries()
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            } catch {
-                await MainActor.run {
-                    packMessages[kind] = "Failed to apply \(kind.title): \(error.localizedDescription)"
-                    applyingPackKinds.remove(kind)
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            }
         }
     }
 
@@ -7274,9 +7025,6 @@ struct SettingsView: View {
         case .station:
             refreshStationCapabilityData(force: true)
             reloadKnowledgeCatalogs()
-            if !skillEntries.isEmpty {
-                loadCapabilityPacks(force: force)
-            }
         case .general:
             refreshProfileOverviews(force: true)
         case .sessions:
@@ -7382,13 +7130,12 @@ struct SettingsView: View {
                 isLoadingSkillEntries = false
                 refreshSkillDerivedState(force: true)
                 refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
         }
     }
 
     private func refreshStationCapabilityData(force: Bool = false) {
-        guard force || selectedTab == .station || activePackSheet != nil else { return }
+        guard force || selectedTab == .station else { return }
 
         let cards = HermesCapabilityEvaluator.evaluate(
             settings: settingsStore.settings,

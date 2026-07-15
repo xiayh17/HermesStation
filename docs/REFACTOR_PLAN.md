@@ -307,6 +307,27 @@ GUI 不是被消灭，而是回到比较优势：**glanceable**（菜单栏一�
 3. **上游协作意愿**：是否向 hermes-agent 提 `--json`/`config schema` PR（强烈建议——这是消灭文本解析的治本之道）。
 4. Phase 3 删除硬编码目录属不可逆决策，删除前以 git tag 留档即可，无需保留双轨。
 
+## 实施进展（截至 2026-07-15）
+
+已落地并全程保持 `swift build` 绿、`swift test` 绿（39 测试）、真实网关 + 真实 App 冒烟验证：
+
+| 阶段 | 状态 | 交付物 |
+|---|---|---|
+| Phase 0 地基 | ✅ 完成 | `HermesStationKit` 库 target 拆分；纯逻辑迁入 + 公开；`StationSnapshotService`/`GatewayReconciler`/`HermesConfigParser` 抽取；`GatewaySnapshot.schemaVersion`；AGENTS.md；golden/单元测试 |
+| Phase 1 铁的层 | ✅ 完成 | `FileWatcher`(DispatchSource) 事件驱动替代 5s 轮询；`HermesCLIAdapter` 收敛全部 CLI 交互 + 三份重复 tools 解析合一；`CredentialStore` 受控写入（修复静默清空 auth.json 的数据毁灭 bug）；docs/UPSTREAM.md |
+| Phase 2 Agent parity | ✅ 完成 | `hermes-station` CLI（status/control/config/sessions/diagnose/mcp）；MCP server（官方 swift-sdk，5 个高层工具）；`.mcpb` 打包；docs/CAPABILITY_MAP.md。**真实冒烟**：CLI `status --json`、MCP `initialize→tools/list→station_status→station_config` 全通 |
+| Phase 3 驻站 agent | ✅ 完成 | Kit agentic 内核（AgentProposal/ActionRisk 审批门/AgentRunner/HermesChatRunner/Parser/Executor/Prompt/Context，全可测试）；app 层 AssistantController + AssistantPane；SettingsView 新增“助手”tab。真实环境驱动修正无头入口 `chat -q -Q` |
+| Phase 4a Store 硬编码删除 | ✅ 完成 | 删 `fallbackModel` 的 14 个硬编码模型 ID（autoFixModel 改为纯 `/v1/models` 探测）；`auxiliaryTasks` 重复两份收敛为 `HermesDomain` 单一常量；station tab 加“问助手”入口 |
+| Phase 4 主体 SettingsView 收敛 | ⏳ 待专项 | 见下 |
+
+**Phase 4 主体为何单列为专项**：`SettingsView.swift`（8206 行）是高度纠缠的巨石——`HermesCapabilityControlPlane`(~30 引用)、`PlatformDescriptorRegistry`(~65 引用)、pack 三件套、`KnowledgeCatalog`(6 文件级联) 的删除点交织散布在第 400→7400 行之间，且 pack 加载器 `loadCapabilityPacks` 与 capability 推荐流程共用状态。对这种巨石做多点盲切删除，一次编辑错误即破坏构建，风险是牺牲已交付成果的稳定性。**正确策略是把它作为独立专项**：
+
+1. 先把 SettingsView 按 tab 物理拆分成多个 `extension SettingsView {}` 文件（机械、可逐文件验证），把巨石解耦成可管理单元；
+2. 再逐个 tab 内联的硬编码替换为助手/`hermes` CLI 路径，**每替换一个删一个文件**（顺序见 Explore 调查的删除批次：pack 三件套 → capability plane → platform registry → knowledge catalog，注意跨依赖：删 registry/catalog 前先摘 capability plane 与 pack 对它们的引用）；
+3. 收敛 11 tab → 4 tab（状态/快捷设置/助手/高级）。
+
+替代路径（助手面板 + CLI + MCP）已就位，所以这一步是纯减法，不阻塞任何现有功能。
+
 ## 参考资料
 
 - Agent-native Architectures — Dan Shipper & Claude, every.to（核心蓝图）
