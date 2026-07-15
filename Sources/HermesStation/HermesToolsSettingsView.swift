@@ -5,10 +5,25 @@ private struct HermesToolPlatformOption: Identifiable, Hashable {
     let id: String
     let title: String
     let icon: String
+
+    static func icon(for key: String) -> String {
+        switch key.lowercased() {
+        case "telegram": return "paperplane.fill"
+        case "discord": return "bubble.left.and.bubble.right.fill"
+        case "slack": return "number"
+        case "whatsapp": return "phone.fill"
+        case "email", "mail": return "envelope.fill"
+        case "feishu", "lark": return "paperplane.circle.fill"
+        case "weixin", "wecom": return "building.2.fill"
+        default: return "network"
+        }
+    }
 }
 
 struct HermesToolsSettingsView: View {
     let settings: AppSettings
+    /// 已加载平台的 id（来自 gateway_state.json runtime.platforms），registry-free。
+    let platformIDs: [String]
 
     @State private var selectedPlatformID = "cli"
     @State private var entries: [HermesToolsetEntry] = []
@@ -21,11 +36,9 @@ struct HermesToolsSettingsView: View {
         var options: [HermesToolPlatformOption] = [
             .init(id: "cli", title: "CLI", icon: "terminal")
         ]
-
-        for platform in PlatformDescriptorRegistry.allPlatforms {
-            options.append(.init(id: platform.id, title: platform.displayName, icon: platform.icon))
+        for id in platformIDs where id.lowercased() != "cli" {
+            options.append(.init(id: id, title: id.capitalized, icon: HermesToolPlatformOption.icon(for: id)))
         }
-
         return options
     }
 
