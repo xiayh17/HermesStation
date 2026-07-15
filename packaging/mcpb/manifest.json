@@ -1,0 +1,22 @@
+{
+  "manifest_version": "0.2",
+  "name": "hermes-station",
+  "display_name": "HermesStation",
+  "version": "0.2.0",
+  "description": "Monitor and control a local Hermes agent gateway: reconciled status, service control, config, sessions and diagnosis.",
+  "long_description": "Exposes a local Hermes (NousResearch hermes-agent) gateway as five MCP tools — station_status, station_control, station_config, station_sessions, station_diagnose — backed by the same deterministic core (HermesStationKit) as the HermesStation menu bar app. Requires HermesStation settings at ~/Library/Application Support/HermesStation(MenuBar)/settings.json.",
+  "author": {
+    "name": "HermesStation"
+  },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/hermes-station",
+    "mcp_config": {
+      "command": "${__dirname}/server/hermes-station",
+      "args": ["mcp"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin"]
+  }
+}
