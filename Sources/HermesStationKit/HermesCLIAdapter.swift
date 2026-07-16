@@ -85,10 +85,9 @@ public struct HermesCLIAdapter: Sendable {
         try await run(["tools", enabled ? "enable" : "disable", "--platform", platform, name])
     }
 
-    @discardableResult
-    public func setSkill(_ name: String, enabled: Bool) async throws -> CommandResult {
-        try await run(["skills", enabled ? "enable" : "disable", name])
-    }
+    // 注：hermes **没有** `skills enable/disable <name>` 脚本化子命令（v0.10/v0.16/v0.18 均无）。
+    // 单个 skill 的启用/禁用只能通过交互式 `hermes skills config`（GUI 侧在 Terminal 打开它）。
+    // 之前的 setSkill 调用了不存在的命令，已随对齐移除。
 
     // MARK: - Doctor
 

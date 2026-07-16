@@ -1943,8 +1943,8 @@ struct SettingsView: View {
                     GroupBox("Actions") {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Button(skill.isEnabled ? "Disable" : "Enable") {
-                                    toggleSkill(skill)
+                                Button("配置 Skills（hermes skills config）") {
+                                    openSkillsConfig()
                                 }
                                 .disabled(isPerformingSkillAction)
 
@@ -3049,8 +3049,6 @@ struct SettingsView: View {
 
     private func profileOverview(for settings: AppSettings) -> HermesProfileOverview {
         let paths = HermesPaths(settings: settings)
-        let configValues = HermesProfileStore.parseConfigValues(from: paths.configURL)
-        _ = HermesProfileStore.parseEnvValues(from: paths.envURL)
         let totalModelCount = settings.modelProviders.reduce(into: 0) { partial, provider in
             partial += provider.models.count
         }
@@ -5448,31 +5446,21 @@ struct SettingsView: View {
         selectedSkillEntryID = filteredSkillEntries.first?.id
     }
 
-    private func toggleSkill(_ skill: SkillCatalogEntry) {
-        let action = skill.isEnabled ? "disable" : "enable"
-        isPerformingSkillAction = true
-        skillActionMessage = nil
-
-        Task {
-            do {
-                let result = try await CommandRunner.runHermes(settingsStore.settings, ["skills", action, skill.identifier])
-                await MainActor.run {
-                    let output = result.combinedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if output.isEmpty {
-                        skillActionMessage = "\(skill.name) \(skill.isEnabled ? "disabled" : "enabled")."
-                    } else {
-                        skillActionMessage = output
-                    }
-                    isPerformingSkillAction = false
-                    reloadSkillEntries()
-                }
-            } catch {
-                await MainActor.run {
-                    skillActionMessage = error.localizedDescription
-                    isPerformingSkillAction = false
-                }
-            }
-        }
+    /// 打开 Hermes 官方的交互式 skill 启用/禁用入口。
+    ///
+    /// 对齐说明（v0.18.2）：hermes **没有** `skills enable/disable <name>` 这种脚本化子命令
+    /// （v0.10/v0.16/v0.18 均无）——启用/禁用单个 skill 的唯一官方入口是交互式的
+    /// `hermes skills config`。这里在 Terminal 里打开它，改完回来点 Reload 刷新即可。
+    private func openSkillsConfig() {
+        let launcherPath = appDraft.launcherPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = settingsStore.settings.profileName
+        let command = launcherPath.isEmpty
+            ? "hermes -p \(profile) skills config"
+            : "\(launcherPath) -p \(profile) skills config"
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "tell application \"Terminal\" to do script \"\(escaped)\""
+        Task { _ = try? await CommandRunner.run("/usr/bin/osascript", ["-e", script]) }
+        skillActionMessage = "Hermes 的 skill 启用/禁用是交互式的，已在 Terminal 打开 `hermes skills config`。改完后回到这里点 Reload 刷新。"
     }
 
     private func formatMemoryTimestamp(_ date: Date?) -> String {

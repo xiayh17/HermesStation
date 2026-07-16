@@ -46,3 +46,13 @@ pkill -f HermesStation && open dist/HermesStation.app   # 重启 GUI
 | Hermes 配置/密钥 | `{hermesHome}/config.yaml`、`{hermesHome}/.env`（hermesHome = `{projectRoot}/.hermes-home/profiles/{profile}`） |
 | 会话库 | `{hermesHome}/state.db`（SQLite，只读访问） |
 | 网关状态 | `{hermesHome}/gateway_state.json`、`gateway.pid` |
+
+## Hermes 版本对齐（基准 v0.18.2，核实于 2026-07-15）
+
+**一切以最新版 hermes-agent 官方仓库/文档为准，勿以本机旧版为据。** 已逐条核实本项目对 hermes 的假设：
+
+- **CLI 命令**：`config set/check`、`cron create/edit/pause/resume/run/remove`、`sessions rename/delete --yes/export --session-id`、`tools list/enable/disable --platform`、`doctor --fix`、`profile use/alias`、`chat -q … -Q`、gateway `install/start/stop/restart` —— 均对齐 v0.18.2。
+- **⚠️ skills 无脚本化启用/禁用**：hermes **没有** `skills enable/disable <name>`（v0.10/v0.16/v0.18 均无）。单个 skill 的启用/禁用只有交互式 `hermes skills config`。GUI 侧在 Terminal 打开它（`openSkillsConfig`）；`HermesCLIAdapter` 不再提供 `setSkill`。skill 启用状态来自 `.bundled_manifest`（`KnowledgeCatalog` 读取），不是 config 键。
+- **文件/进程契约（v0.10→v0.18 稳定，代码向前兼容）**：`gateway_state.json`（Decodable 忽略多余字段）、`state.db` sessions 表列、`auth.json` credential_pool（`CredentialStore` 保留未知字段）、gateway 进程命令行 `hermes_cli.main --profile <p> gateway run`、launchd label `ai.hermes.gateway-<profile>` —— 均已对实际运行实例核实匹配。
+- **待上游**：provider 目录（`HermesProviderDescriptor`，本项目 22 个 vs hermes 33+）的漂移对齐等 `hermes providers list --json`（上游 #23359），见 docs/UPSTREAM.md。
+- **注意**：本项目 launcher 常指向较旧的 hermes（本机为 v0.10.0），核实命令行为时以最新版为准，不要用 launcher 版的 `--help` 下结论。
