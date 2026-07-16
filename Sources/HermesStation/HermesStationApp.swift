@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import HermesStationKit
 
 @main
 struct HermesStationApp: App {

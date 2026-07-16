@@ -1,15 +1,15 @@
 import Foundation
 
-struct SessionBindingOrigin: Decodable, Hashable {
-    let platform: String?
-    let chatID: String?
-    let chatName: String?
-    let chatType: String?
-    let userID: String?
-    let userName: String?
-    let threadID: String?
-    let chatTopic: String?
-    let userIDAlt: String?
+public struct SessionBindingOrigin: Decodable, Hashable, Sendable {
+    public let platform: String?
+    public let chatID: String?
+    public let chatName: String?
+    public let chatType: String?
+    public let userID: String?
+    public let userName: String?
+    public let threadID: String?
+    public let chatTopic: String?
+    public let userIDAlt: String?
 
     enum CodingKeys: String, CodingKey {
         case platform
@@ -24,17 +24,17 @@ struct SessionBindingOrigin: Decodable, Hashable {
     }
 }
 
-struct SessionBindingEntry: Identifiable, Decodable, Hashable {
-    let sessionKey: String
-    let sessionID: String
-    let createdAt: String?
-    let updatedAt: String?
-    let displayName: String?
-    let platform: String?
-    let chatType: String?
-    let memoryFlushed: Bool?
-    let suspended: Bool?
-    let origin: SessionBindingOrigin?
+public struct SessionBindingEntry: Identifiable, Decodable, Hashable, Sendable {
+    public let sessionKey: String
+    public let sessionID: String
+    public let createdAt: String?
+    public let updatedAt: String?
+    public let displayName: String?
+    public let platform: String?
+    public let chatType: String?
+    public let memoryFlushed: Bool?
+    public let suspended: Bool?
+    public let origin: SessionBindingOrigin?
 
     enum CodingKeys: String, CodingKey {
         case sessionKey = "session_key"
@@ -49,9 +49,9 @@ struct SessionBindingEntry: Identifiable, Decodable, Hashable {
         case origin
     }
 
-    var id: String { sessionKey }
+    public var id: String { sessionKey }
 
-    var resolvedPlatformID: String {
+    public var resolvedPlatformID: String {
         if let platform = platform?.trimmingCharacters(in: .whitespacesAndNewlines), !platform.isEmpty {
             return platform
         }
@@ -61,15 +61,15 @@ struct SessionBindingEntry: Identifiable, Decodable, Hashable {
         return SessionBindingStore.platformID(from: sessionKey)
     }
 
-    var updatedAtDate: Date? {
+    public var updatedAtDate: Date? {
         SessionBindingStore.parseDate(updatedAt)
     }
 
-    var createdAtDate: Date? {
+    public var createdAtDate: Date? {
         SessionBindingStore.parseDate(createdAt)
     }
 
-    var displayLabel: String {
+    public var displayLabel: String {
         firstNonEmpty(
             displayName,
             origin?.chatName,
@@ -80,7 +80,7 @@ struct SessionBindingEntry: Identifiable, Decodable, Hashable {
         ) ?? sessionID
     }
 
-    var displaySubtitle: String {
+    public var displaySubtitle: String {
         let pieces = [
             origin?.chatType ?? chatType,
             origin?.chatTopic,
@@ -102,8 +102,8 @@ struct SessionBindingEntry: Identifiable, Decodable, Hashable {
     }
 }
 
-enum SessionBindingStore {
-    static func load(from url: URL) -> [SessionBindingEntry] {
+public enum SessionBindingStore {
+    public static func load(from url: URL) -> [SessionBindingEntry] {
         guard FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url) else {
             return []
@@ -123,7 +123,7 @@ enum SessionBindingStore {
         }
     }
 
-    static func platformID(from sessionKey: String) -> String {
+    public static func platformID(from sessionKey: String) -> String {
         let pieces = sessionKey.split(separator: ":").map(String.init)
         if pieces.count >= 3, pieces[0] == "agent", pieces[1] == "main" {
             return pieces[2]
@@ -131,7 +131,7 @@ enum SessionBindingStore {
         return pieces.first ?? "unknown"
     }
 
-    static func parseDate(_ value: String?) -> Date? {
+    public static func parseDate(_ value: String?) -> Date? {
         guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }

@@ -1,6 +1,6 @@
 import Foundation
 
-enum ModelCapability: String, Codable, CaseIterable, Identifiable {
+public enum ModelCapability: String, Codable, CaseIterable, Identifiable, Sendable {
     case chat
     case coding
     case reasoning
@@ -10,9 +10,9 @@ enum ModelCapability: String, Codable, CaseIterable, Identifiable {
     case image
     case audio
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var title: String {
+    public var title: String {
         switch self {
         case .chat: return "Chat"
         case .coding: return "Coding"
@@ -26,14 +26,22 @@ enum ModelCapability: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct SavedModelEntry: Codable, Equatable, Identifiable {
-    var id: UUID
-    var displayName: String
-    var modelName: String
-    var isEnabled: Bool
-    var capabilities: [ModelCapability]
+public struct SavedModelEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var displayName: String
+    public var modelName: String
+    public var isEnabled: Bool
+    public var capabilities: [ModelCapability]
 
-    static func blank(name: String = "New Model") -> SavedModelEntry {
+    public init(id: UUID, displayName: String, modelName: String, isEnabled: Bool, capabilities: [ModelCapability]) {
+        self.id = id
+        self.displayName = displayName
+        self.modelName = modelName
+        self.isEnabled = isEnabled
+        self.capabilities = capabilities
+    }
+
+    public static func blank(name: String = "New Model") -> SavedModelEntry {
         SavedModelEntry(
             id: UUID(),
             displayName: name,
@@ -44,16 +52,34 @@ struct SavedModelEntry: Codable, Equatable, Identifiable {
     }
 }
 
-struct SavedProviderConnection: Codable, Equatable, Identifiable {
-    var id: UUID
-    var displayName: String
-    var providerID: String
-    var baseURL: String
-    var apiKey: String
-    var isEnabled: Bool
-    var models: [SavedModelEntry]
+public struct SavedProviderConnection: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var displayName: String
+    public var providerID: String
+    public var baseURL: String
+    public var apiKey: String
+    public var isEnabled: Bool
+    public var models: [SavedModelEntry]
 
-    static func blank(name: String = "New Provider") -> SavedProviderConnection {
+    public init(
+        id: UUID,
+        displayName: String,
+        providerID: String,
+        baseURL: String,
+        apiKey: String,
+        isEnabled: Bool,
+        models: [SavedModelEntry]
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.providerID = providerID
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.isEnabled = isEnabled
+        self.models = models
+    }
+
+    public static func blank(name: String = "New Provider") -> SavedProviderConnection {
         SavedProviderConnection(
             id: UUID(),
             displayName: name,
@@ -68,7 +94,7 @@ struct SavedProviderConnection: Codable, Equatable, Identifiable {
     private static let kimiCodingBaseURL = "https://api.kimi.com/coding/v1"
     private static let kimiCodingAnthropicBaseURL = "https://api.kimi.com/coding"
 
-    static func normalizedBaseURL(providerID: String, baseURL: String) -> String {
+    public static func normalizedBaseURL(providerID: String, baseURL: String) -> String {
         let trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBaseURL.isEmpty else { return "" }
 
@@ -94,7 +120,7 @@ struct SavedProviderConnection: Codable, Equatable, Identifiable {
         return strippedBaseURL
     }
 
-    static func hasKimiCodingV1Issue(providerID: String, baseURL: String) -> Bool {
+    public static func hasKimiCodingV1Issue(providerID: String, baseURL: String) -> Bool {
         let normalizedProviderID = HermesProviderDescriptor.resolve(providerID)?.id
             ?? providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard normalizedProviderID == "kimi-coding" else { return false }
@@ -112,7 +138,7 @@ struct SavedProviderConnection: Codable, Equatable, Identifiable {
         return strippedBaseURL.caseInsensitiveCompare("https://api.kimi.com/coding") == .orderedSame
     }
 
-    static func isKimiCodingPlanAnthropicRoute(providerID: String, baseURL: String) -> Bool {
+    public static func isKimiCodingPlanAnthropicRoute(providerID: String, baseURL: String) -> Bool {
         let normalizedProviderID = HermesProviderDescriptor.resolve(providerID)?.id
             ?? providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard normalizedProviderID == "anthropic" else { return false }
@@ -131,19 +157,19 @@ struct SavedProviderConnection: Codable, Equatable, Identifiable {
     }
 }
 
-struct AppSettings: Codable, Equatable, Identifiable {
-    var id: UUID
-    var displayName: String
-    var profileName: String
-    var projectRootPath: String
-    var workspaceRootPath: String
-    var launcherPath: String
-    var refreshIntervalSeconds: Double
-    var autoCleanupDuplicateGateways: Bool
-    var autoRestartOnStaleRuntime: Bool
-    var modelProviders: [SavedProviderConnection]
+public struct AppSettings: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var displayName: String
+    public var profileName: String
+    public var projectRootPath: String
+    public var workspaceRootPath: String
+    public var launcherPath: String
+    public var refreshIntervalSeconds: Double
+    public var autoCleanupDuplicateGateways: Bool
+    public var autoRestartOnStaleRuntime: Bool
+    public var modelProviders: [SavedProviderConnection]
 
-    init(
+    public init(
         id: UUID,
         displayName: String,
         profileName: String,
@@ -167,7 +193,7 @@ struct AppSettings: Codable, Equatable, Identifiable {
         self.modelProviders = modelProviders
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         displayName = try container.decodeIfPresent(String.self, forKey: .displayName) ?? ""
@@ -181,7 +207,7 @@ struct AppSettings: Codable, Equatable, Identifiable {
         modelProviders = try container.decodeIfPresent([SavedProviderConnection].self, forKey: .modelProviders) ?? []
     }
 
-    static let `default` = AppSettings(
+    public static let `default` = AppSettings(
         id: UUID(),
         displayName: "yong",
         profileName: "yong",
@@ -194,7 +220,7 @@ struct AppSettings: Codable, Equatable, Identifiable {
         modelProviders: []
     )
 
-    static func blank(name: String = "New Profile") -> AppSettings {
+    public static func blank(name: String = "New Profile") -> AppSettings {
         AppSettings(
             id: UUID(),
             displayName: name,
@@ -210,11 +236,16 @@ struct AppSettings: Codable, Equatable, Identifiable {
     }
 }
 
-struct AppSettingsStoreFile: Codable, Equatable {
-    var activeProfileID: UUID
-    var profiles: [AppSettings]
+public struct AppSettingsStoreFile: Codable, Equatable, Sendable {
+    public var activeProfileID: UUID
+    public var profiles: [AppSettings]
 
-    static let `default` = AppSettingsStoreFile(
+    public init(activeProfileID: UUID, profiles: [AppSettings]) {
+        self.activeProfileID = activeProfileID
+        self.profiles = profiles
+    }
+
+    public static let `default` = AppSettingsStoreFile(
         activeProfileID: AppSettings.default.id,
         profiles: [.default]
     )

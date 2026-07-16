@@ -1,7 +1,7 @@
 import Foundation
 
-enum FuzzySearch {
-    static func ranked<Item>(_ items: [Item], query rawQuery: String, fields: (Item) -> [String]) -> [Item] {
+public enum FuzzySearch {
+    public static func ranked<Item>(_ items: [Item], query rawQuery: String, fields: (Item) -> [String]) -> [Item] {
         let query = normalize(rawQuery)
         guard !query.isEmpty else { return items }
 
@@ -23,7 +23,7 @@ enum FuzzySearch {
             .map(\.item)
     }
 
-    static func bestScore(query rawQuery: String, fields: [String]) -> Int? {
+    public static func bestScore(query rawQuery: String, fields: [String]) -> Int? {
         let query = normalize(rawQuery)
         guard !query.isEmpty else { return nil }
         return scoredBestMatch(query: query, fields: fields)

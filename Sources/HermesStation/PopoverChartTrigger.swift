@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import HermesStationKit
 
 @MainActor
 struct PopoverChartTrigger<Content: View>: NSViewRepresentable {

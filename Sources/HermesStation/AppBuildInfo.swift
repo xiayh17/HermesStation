@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 enum AppBuildInfo {
     static var versionLine: String {

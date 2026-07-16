@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 @MainActor
 final class SettingsStore: ObservableObject {

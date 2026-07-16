@@ -1,11 +1,17 @@
 import Foundation
 
-struct CommandResult {
-    let status: Int32
-    let stdout: String
-    let stderr: String
+public struct CommandResult: Sendable {
+    public let status: Int32
+    public let stdout: String
+    public let stderr: String
 
-    var combinedOutput: String {
+    public init(status: Int32, stdout: String, stderr: String) {
+        self.status = status
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+
+    public var combinedOutput: String {
         let joined = [stdout, stderr]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n")
@@ -42,8 +48,8 @@ private final class PipeBuffer: @unchecked Sendable {
     }
 }
 
-enum CommandRunner {
-    static func run(_ executable: String, _ arguments: [String]) async throws -> CommandResult {
+public enum CommandRunner {
+    public static func run(_ executable: String, _ arguments: [String]) async throws -> CommandResult {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -96,7 +102,7 @@ enum CommandRunner {
         }
     }
 
-    static func runGateway(_ settings: AppSettings, _ args: [String]) async throws -> CommandResult {
+    public static func runGateway(_ settings: AppSettings, _ args: [String]) async throws -> CommandResult {
         let command = HermesPaths(settings: settings).gatewayCommand(args)
         guard let executable = command.first else {
             throw NSError(domain: "HermesStation", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing gateway executable"])
@@ -104,7 +110,7 @@ enum CommandRunner {
         return try await run(executable, Array(command.dropFirst()))
     }
 
-    static func runHermes(_ settings: AppSettings, _ args: [String]) async throws -> CommandResult {
+    public static func runHermes(_ settings: AppSettings, _ args: [String]) async throws -> CommandResult {
         let command = HermesPaths(settings: settings).hermesCommand(args)
         guard let executable = command.first else {
             throw NSError(domain: "HermesStation", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing Hermes executable"])
@@ -112,15 +118,15 @@ enum CommandRunner {
         return try await run(executable, Array(command.dropFirst()))
     }
 
-    static func runLaunchctl(_ args: [String]) async throws -> CommandResult {
+    public static func runLaunchctl(_ args: [String]) async throws -> CommandResult {
         try await run("/bin/launchctl", args)
     }
 
-    static func openLocation(_ location: String) async throws -> CommandResult {
+    public static func openLocation(_ location: String) async throws -> CommandResult {
         try await run("/usr/bin/open", [location])
     }
 
-    static func openPath(_ url: URL) async throws -> CommandResult {
+    public static func openPath(_ url: URL) async throws -> CommandResult {
         try await openLocation(url.path)
     }
 }

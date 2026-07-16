@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 enum HermesUpdateState: Equatable {
     case idle

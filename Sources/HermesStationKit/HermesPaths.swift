@@ -1,118 +1,122 @@
 import Foundation
 
-struct HermesPaths {
-    let settings: AppSettings
+public struct HermesPaths: Sendable {
+    public let settings: AppSettings
 
-    var projectRoot: URL {
+    public init(settings: AppSettings) {
+        self.settings = settings
+    }
+
+    public var projectRoot: URL {
         URL(fileURLWithPath: settings.projectRootPath, isDirectory: true)
     }
 
-    var workspaceRoot: URL {
+    public var workspaceRoot: URL {
         URL(fileURLWithPath: settings.workspaceRootPath, isDirectory: true)
     }
 
-    var hermesRoot: URL {
+    public var hermesRoot: URL {
         projectRoot.appending(path: ".hermes-home", directoryHint: .isDirectory)
     }
 
-    var hermesHome: URL {
+    public var hermesHome: URL {
         hermesRoot.appending(path: "profiles/\(settings.profileName)", directoryHint: .isDirectory)
     }
 
-    var configURL: URL {
+    public var configURL: URL {
         hermesHome.appending(path: "config.yaml")
     }
 
-    var envURL: URL {
+    public var envURL: URL {
         hermesHome.appending(path: ".env")
     }
 
-    var soulURL: URL {
+    public var soulURL: URL {
         hermesHome.appending(path: "SOUL.md")
     }
 
-    var launcher: URL {
+    public var launcher: URL {
         URL(fileURLWithPath: settings.launcherPath)
     }
 
-    var pythonExecutable: URL {
+    public var pythonExecutable: URL {
         launcher.deletingLastPathComponent().appending(path: "python")
     }
 
-    var gatewayState: URL {
+    public var gatewayState: URL {
         hermesHome.appending(path: "gateway_state.json")
     }
 
-    var gatewayActions: URL {
+    public var gatewayActions: URL {
         hermesHome.appending(path: "gateway_actions.json")
     }
 
-    var gatewayPID: URL {
+    public var gatewayPID: URL {
         hermesHome.appending(path: "gateway.pid")
     }
 
-    var stateDB: URL {
+    public var stateDB: URL {
         hermesHome.appending(path: "state.db")
     }
 
-    var authStore: URL {
+    public var authStore: URL {
         hermesHome.appending(path: "auth.json")
     }
 
-    var sessionsDir: URL {
+    public var sessionsDir: URL {
         hermesHome.appending(path: "sessions", directoryHint: .isDirectory)
     }
 
-    var sessionModelOverridesURL: URL {
+    public var sessionModelOverridesURL: URL {
         sessionsDir.appending(path: "session_model_overrides.json")
     }
 
-    var sessionBindingsURL: URL {
+    public var sessionBindingsURL: URL {
         sessionsDir.appending(path: "sessions.json")
     }
 
-    var logsDir: URL {
+    public var logsDir: URL {
         hermesHome.appending(path: "logs", directoryHint: .isDirectory)
     }
 
-    var cronDir: URL {
+    public var cronDir: URL {
         hermesHome.appending(path: "cron", directoryHint: .isDirectory)
     }
 
-    var cronJobsURL: URL {
+    public var cronJobsURL: URL {
         cronDir.appending(path: "jobs.json")
     }
 
-    var cronOutputDir: URL {
+    public var cronOutputDir: URL {
         cronDir.appending(path: "output", directoryHint: .isDirectory)
     }
 
-    func cronOutputDir(for jobID: String) -> URL {
+    public func cronOutputDir(for jobID: String) -> URL {
         cronOutputDir.appending(path: jobID, directoryHint: .isDirectory)
     }
 
-    var launchAgentLabel: String {
+    public var launchAgentLabel: String {
         "ai.hermes.gateway-\(settings.profileName)"
     }
 
-    var launchAgentPlist: URL {
+    public var launchAgentPlist: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/LaunchAgents/\(launchAgentLabel).plist")
     }
 
-    func gatewayCommand(_ args: [String]) -> [String] {
+    public func gatewayCommand(_ args: [String]) -> [String] {
         [launcher.path, "-p", settings.profileName, "gateway"] + args
     }
 
-    func hermesCommand(_ args: [String]) -> [String] {
+    public func hermesCommand(_ args: [String]) -> [String] {
         [launcher.path, "-p", settings.profileName] + args
     }
 
-    func transcriptURL(for sessionID: String) -> URL {
+    public func transcriptURL(for sessionID: String) -> URL {
         sessionsDir.appending(path: "session_\(sessionID).json")
     }
 
-    func latestRequestDumpURL() -> URL? {
+    public func latestRequestDumpURL() -> URL? {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: sessionsDir,
             includingPropertiesForKeys: [.contentModificationDateKey],

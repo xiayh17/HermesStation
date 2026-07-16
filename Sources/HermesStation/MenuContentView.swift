@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Charts
+import HermesStationKit
 
 struct MenuContentView: View {
     @EnvironmentObject private var store: GatewayStore

@@ -1,10 +1,10 @@
 import Foundation
 
-struct SessionTranscript: Decodable {
-    let sessionId: String
-    let model: String?
-    let systemPrompt: String?
-    let messages: [TranscriptMessage]
+public struct SessionTranscript: Decodable, Sendable {
+    public let sessionId: String
+    public let model: String?
+    public let systemPrompt: String?
+    public let messages: [TranscriptMessage]
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -15,7 +15,7 @@ struct SessionTranscript: Decodable {
 }
 
 extension SessionTranscript {
-    var searchableText: String {
+    public var searchableText: String {
         ([systemPrompt] + messages.map(\.searchableText))
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -23,14 +23,14 @@ extension SessionTranscript {
     }
 }
 
-struct TranscriptMessage: Decodable, Identifiable {
-    let id = UUID()
-    let role: String
-    let content: String?
-    let reasoning: String?
-    let toolCalls: [TranscriptToolCall]?
-    let toolCallId: String?
-    let finishReason: String?
+public struct TranscriptMessage: Decodable, Identifiable, Sendable {
+    public let id = UUID()
+    public let role: String
+    public let content: String?
+    public let reasoning: String?
+    public let toolCalls: [TranscriptToolCall]?
+    public let toolCallId: String?
+    public let finishReason: String?
 
     enum CodingKeys: String, CodingKey {
         case role
@@ -43,7 +43,7 @@ struct TranscriptMessage: Decodable, Identifiable {
 }
 
 extension TranscriptMessage {
-    var searchableText: String? {
+    public var searchableText: String? {
         let parts = [
             content,
             reasoning,
@@ -59,10 +59,10 @@ extension TranscriptMessage {
     }
 }
 
-struct TranscriptToolCall: Decodable, Identifiable {
-    let id: String
-    let type: String?
-    let function: TranscriptToolFunction?
+public struct TranscriptToolCall: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let type: String?
+    public let function: TranscriptToolFunction?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -72,7 +72,7 @@ struct TranscriptToolCall: Decodable, Identifiable {
 }
 
 extension TranscriptToolCall {
-    var searchableText: String {
+    public var searchableText: String {
         [function?.name, function?.arguments, type, id]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -80,13 +80,13 @@ extension TranscriptToolCall {
     }
 }
 
-struct TranscriptToolFunction: Decodable {
-    let name: String
-    let arguments: String?
+public struct TranscriptToolFunction: Decodable, Sendable {
+    public let name: String
+    public let arguments: String?
 }
 
-enum SessionTranscriptLoader {
-    static func load(from url: URL) -> SessionTranscript? {
+public enum SessionTranscriptLoader {
+    public static func load(from url: URL) -> SessionTranscript? {
         guard FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url) else {
             return nil

@@ -1,4 +1,5 @@
 import Foundation
+import HermesStationKit
 
 struct MemoryCatalogEntry: Identifiable, Hashable {
     let id: String

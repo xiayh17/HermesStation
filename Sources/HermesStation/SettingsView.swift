@@ -1,7 +1,9 @@
 import SwiftUI
 import Charts
+import HermesStationKit
 
 private enum SettingsTab: Hashable, CaseIterable {
+    case assistant
     case station
     case general
     case model
@@ -209,61 +211,10 @@ private struct AuxiliaryRouteRecommendation: Identifiable {
 
 private let kimiCodingPlanDocsURL = "https://www.kimi.com/code/docs/more/third-party-agents.html"
 
-private enum PlatformDependencyStatus {
-    case ok
-    case info
-    case warning
-    case blocker
-
-    var label: String {
-        switch self {
-        case .ok: return "OK"
-        case .info: return "Info"
-        case .warning: return "Check"
-        case .blocker: return "Blocked"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .ok: return .green
-        case .info: return .blue
-        case .warning: return .orange
-        case .blocker: return .red
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .ok: return "checkmark.circle.fill"
-        case .info: return "info.circle.fill"
-        case .warning: return "exclamationmark.triangle.fill"
-        case .blocker: return "xmark.octagon.fill"
-        }
-    }
-}
-
-private enum PlatformDependencyAction {
-    case installLarkOAPI
-    case restartGateway
-    case openGatewayLog
-    case openEnvFile
-}
-
-private struct PlatformDependencyCheck: Identifiable {
-    let id: String
-    let status: PlatformDependencyStatus
-    let title: String
-    let detail: String
-    let action: PlatformDependencyAction?
-}
-
 private struct HermesProfileOverview: Identifiable {
     let id: UUID
     let settings: AppSettings
     let paths: HermesPaths
-    let configuredPlatforms: [PlatformInstance]
-    let enabledPlatformCount: Int
     let totalModelCount: Int
     let multiAI: HermesMultiAISummary
     let configExists: Bool
@@ -365,38 +316,13 @@ struct SettingsView: View {
     @State private var showDeleteProviderAlert = false
     @State private var selectedAgentTranscript: SessionTranscript? = nil
     @State private var isLoadingTranscript = false
-    @State private var selectedPlatformInstanceID: String?
-    @State private var platformInstancesCache: [PlatformInstance] = []
-    @State private var platformConfigDrafts: [String: String] = [:]
-    @State private var showAddPlatformWizard = false
-    @State private var newPlatformPresetID = ""
-    @State private var newPlatformConfigDrafts: [String: String] = [:]
-    @State private var isSavingPlatforms = false
-    @State private var platformStatusMessage: String?
-    @State private var platformDraftOverrides: [String: [String: String]] = [:]
-    @State private var platformDiagnosticSummary: String?
-    @State private var platformDiagnosticLines: [String] = []
-    @State private var platformDependencyChecks: [PlatformDependencyCheck] = []
-    @State private var isCheckingPlatformDependencies = false
     @State private var modelHealthResults: [HermesProfileStore.ModelHealthResult] = []
     @State private var isCheckingModelHealth = false
     @State private var modelHealthFixMessage: String?
     @State private var newAliasName: String = ""
-    @State private var researchPackSnapshot: HermesResearchPackSnapshot?
-    @State private var contentPackSnapshot: HermesContentPackSnapshot?
-    @State private var isLoadingPacks = false
-    @State private var applyingPackKinds: Set<HermesPackKind> = []
-    @State private var inFlightPackStepIDs: Set<String> = []
-    @State private var packMessages: [HermesPackKind: String] = [:]
-    @State private var packReceipts: [String: HermesPackStepReceipt] = [:]
-    @State private var activePackSheet: HermesPackKind?
     @State private var agentSearchIndexTask: Task<Void, Never>?
     @State private var memoryReloadTask: Task<Void, Never>?
     @State private var skillReloadTask: Task<Void, Never>?
-    @State private var capabilityPacksTask: Task<Void, Never>?
-    @State private var capabilityPacksSignature: String?
-    @State private var stationCapabilityCardsCache: [HermesCapabilityCard] = []
-    @State private var stationCapabilityRecommendationsCache: [HermesCapabilityRecommendation] = []
     @State private var profileOverviewsCache: [HermesProfileOverview] = []
     @State private var memorySourceOptionsCache: [String] = []
     @State private var filteredMemoryEntriesCache: [MemoryCatalogEntry] = []
@@ -415,30 +341,19 @@ struct SettingsView: View {
         let base = AnyView(
             host
                 .frame(minWidth: 980, idealWidth: 1080, minHeight: 620, idealHeight: 720)
-                .sheet(item: $activePackSheet) { pack in
-                    packSheet(for: pack)
-                }
         )
 
         return base
             .onAppear {
                 guard !hasLoadedDraft else { return }
                 syncDrafts()
-                refreshPlatformInstances()
                 refreshProfileOverviews(force: true)
-                refreshStationCapabilityData(force: true)
                 loadSelectedTabData()
                 hasLoadedDraft = true
             }
             .onChange(of: settingsStore.settings) { _, newValue in
                 appDraft = newValue
-                platformDraftOverrides = [:]
-                platformStatusMessage = nil
-                selectedPlatformInstanceID = nil
-                refreshPlatformInstances()
                 syncModelSelection()
-                capabilityPacksSignature = nil
-                refreshStationCapabilityData(force: true)
                 loadSelectedTabData(force: true)
             }
             .onChange(of: settingsStore.profiles) { _, _ in
@@ -453,16 +368,9 @@ struct SettingsView: View {
                 auxiliaryEndpointHealthResults = [:]
                 auxiliaryRepairMessage = nil
                 syncSmartRoutingDrafts(from: newValue.routing)
-                refreshPlatformInstances()
-                refreshPlatformDiagnostics()
                 refreshProfileOverviews(force: true)
-                refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
             .onChange(of: stationDiagnosticsTrigger) { _, _ in
-                refreshPlatformDiagnostics()
-                refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
             .onChange(of: selectedTab) { _, _ in
                 loadSelectedTabData()
@@ -501,13 +409,14 @@ struct SettingsView: View {
 
     private func makeSettingsTabPages() -> [SettingsTabPage] {
         [
+            SettingsTabPage(id: .assistant, title: "助手", systemImage: "sparkles", view: { AnyView(AssistantPane(settingsStore: settingsStore, gatewayStore: gatewayStore)) }),
             SettingsTabPage(id: .station, title: "Hermes", systemImage: "square.grid.2x2", view: { AnyView(stationTab) }),
             SettingsTabPage(id: .general, title: "通用", systemImage: "gearshape", view: { AnyView(generalTab) }),
             SettingsTabPage(id: .model, title: "模型", systemImage: "cpu", view: { AnyView(modelTab) }),
             SettingsTabPage(id: .sessions, title: "Sessions", systemImage: "person.2", view: { AnyView(agentTab) }),
             SettingsTabPage(id: .memory, title: "Memory", systemImage: "brain.head.profile", view: { AnyView(memoryTab) }),
             SettingsTabPage(id: .skills, title: "Skills", systemImage: "wand.and.stars", view: { AnyView(skillsTab) }),
-            SettingsTabPage(id: .tools, title: "Tools", systemImage: "wrench.and.screwdriver", view: { AnyView(HermesToolsSettingsView(settings: settingsStore.settings)) }),
+            SettingsTabPage(id: .tools, title: "Tools", systemImage: "wrench.and.screwdriver", view: { AnyView(HermesToolsSettingsView(settings: settingsStore.settings, platformIDs: Array((gatewayStore.snapshot.runtime?.platforms ?? [:]).keys).sorted())) }),
             SettingsTabPage(id: .cronjobs, title: "Cron", systemImage: "clock.badge", view: { AnyView(HermesCronJobsSettingsView(settings: settingsStore.settings)) }),
             SettingsTabPage(id: .usage, title: "Usage", systemImage: "chart.bar", view: { AnyView(usageTab) }),
             SettingsTabPage(id: .platforms, title: "Platforms", systemImage: "network", view: { AnyView(platformsTab) }),
@@ -571,6 +480,11 @@ struct SettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(gatewayStore.isBusy)
 
+                    Button("问助手") {
+                        selectedTab = .assistant
+                    }
+                    .help("用自然语言诊断/优化本站，助手给出提议后你审批执行")
+
                     Button("Doctor --fix") {
                         gatewayStore.runDoctorFix()
                     }
@@ -594,56 +508,15 @@ struct SettingsView: View {
     }
 
     private var stationCapabilitiesSection: some View {
-        GroupBox("Capability Home") {
+        GroupBox("Multi-AI 编排") {
             VStack(alignment: .leading, spacing: 12) {
-                Text("先回答“这台 Hermes 现在能做什么”。这一层把运行态、配置、记忆、skills、cron 和平台状态压成 6 个能力域，帮助我们先看 readiness，再决定去哪个高级面板。")
+                Text("主模型、fallback、侧任务路由与自定义 provider 的组合视图。需要按目标调整时，用状态区的“问助手”让助手读取现状并给出配置提议。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    summaryPill(title: "Ready", value: "\(stationCapabilityCards.filter { $0.readiness == .ready }.count)")
-                    summaryPill(title: "Partial", value: "\(stationCapabilityCards.filter { $0.readiness == .partial }.count)")
-                    summaryPill(title: "Watch", value: "\(stationCapabilityCards.filter { $0.readiness == .degraded || $0.readiness == .blocked }.count)")
-                    Spacer()
-                    Button("Research Pack") {
-                        activePackSheet = .research
-                    }
-                    .disabled(isLoadingPacks)
-                    Button("Content Pack") {
-                        activePackSheet = .content
-                    }
-                    .disabled(isLoadingPacks)
-                }
-
                 stationMultiAIControlPlaneCard
                 stationMultiAIRecipeCard
-
-                if let topGap = stationTopGapCard {
-                    stationInfoBanner(
-                        title: "Top Gap: \(topGap.domain.title)",
-                        message: topGap.summary,
-                        color: stationCapabilityReadinessColor(topGap.readiness)
-                    )
-                }
-
-                if !stationCapabilityRecommendations.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Recommended Next Moves")
-                            .font(.system(size: 12, weight: .semibold))
-                        LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                            ForEach(stationCapabilityRecommendations) { recommendation in
-                                stationCapabilityRecommendationCard(recommendation)
-                            }
-                        }
-                    }
-                }
-
-                LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                    ForEach(stationCapabilityCards) { card in
-                        stationCapabilityCard(card)
-                    }
-                }
             }
             .padding(.top, 4)
         }
@@ -698,32 +571,36 @@ struct SettingsView: View {
     }
 
     private var stationMessagingSection: some View {
-        GroupBox("Messaging Surfaces") {
-            VStack(alignment: .leading, spacing: 12) {
-                if platformInstancesCache.isEmpty {
+        // 平台状态直接读 gateway_state.json 的 runtime.platforms（文件契约），
+        // 不再依赖硬编码 registry 派生的 PlatformInstance 镜像（REFACTOR_PLAN §3.3）。
+        let platforms = (gatewayStore.snapshot.runtime?.platforms ?? [:])
+            .filter { $0.key.lowercased() != "cli" }
+            .sorted { $0.key < $1.key }
+        return GroupBox("Messaging Surfaces") {
+            VStack(alignment: .leading, spacing: 8) {
+                if platforms.isEmpty {
                     stationInfoBanner(
                         title: "当前实例还没有接入消息平台",
-                        message: "把 Email、Feishu、Weixin 这些入口接进来之后，HermesStation 才能真正成为一站式控制台。",
+                        message: "在“助手”里描述要接入的平台（例如“接入 Telegram”），助手会读取现状并给出配置提议；密钥请在 .env 里填写后重启 gateway。",
                         color: .blue
                     )
-
                     HStack {
-                        Button("Add Platform") {
-                            selectedTab = .platforms
-                            openAddPlatformWizard()
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button("打开平台页") {
-                            selectedTab = .platforms
-                        }
+                        Button("问助手接入") { selectedTab = .assistant }
+                            .buttonStyle(.borderedProminent)
+                        Button("编辑 .env") { profileStore.openEnvFile() }
+                        Button("平台详情") { selectedTab = .platforms }
                     }
                 } else {
-                    LazyVGrid(columns: stationGridColumns, alignment: .leading, spacing: 12) {
-                        ForEach(platformInstancesCache) { instance in
-                            stationPlatformCard(instance)
-                        }
+                    ForEach(platforms, id: \.key) { entry in
+                        platformRuntimeRow(key: entry.key, state: entry.value)
+                        Divider()
                     }
+                    HStack {
+                        Button("问助手调整") { selectedTab = .assistant }
+                        Button("编辑 .env") { profileStore.openEnvFile() }
+                        Button("平台详情") { selectedTab = .platforms }
+                    }
+                    .padding(.top, 4)
                 }
             }
             .padding(.top, 4)
@@ -2066,8 +1943,8 @@ struct SettingsView: View {
                     GroupBox("Actions") {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Button(skill.isEnabled ? "Disable" : "Enable") {
-                                    toggleSkill(skill)
+                                Button("配置 Skills（hermes skills config）") {
+                                    openSkillsConfig()
                                 }
                                 .disabled(isPerformingSkillAction)
 
@@ -2175,880 +2052,42 @@ struct SettingsView: View {
     // MARK: - Platforms
 
     private var platformsTab: some View {
-        HStack(spacing: 0) {
-            platformSidebar
-            Divider()
-            platformDetailPanel
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .sheet(isPresented: $showAddPlatformWizard) {
-            addPlatformWizardSheet
-        }
-    }
-
-    private var platformSidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            List(selection: $selectedPlatformInstanceID) {
-                Section("Platforms") {
-                    ForEach(platformInstancesCache) { instance in
-                        platformSidebarRow(instance)
-                            .tag(instance.id)
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-
-            HStack {
-                Button("Add Platform") {
-                    openAddPlatformWizard()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Add a messaging platform and configure its required tokens/keys.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text("Changes are written via `hermes config set` into the current profile's Hermes config files.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-        }
-        .frame(minWidth: 280, idealWidth: 320, maxWidth: 360, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .controlBackgroundColor))
-    }
-
-    private func platformSidebarRow(_ instance: PlatformInstance) -> some View {
-        let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID)
-        let runtimeState = gatewayStore.snapshot.runtime?.platforms[instance.platformID]
-        let isStale = gatewayStore.snapshot.runtimeIsStale
-        return Button {
-            selectedPlatformInstanceID = instance.id
-            loadPlatformConfigDraft(for: instance)
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: descriptor?.icon ?? "network")
-                    .font(.system(size: 16))
-                    .foregroundStyle(isStale ? Color.secondary : platformColor(runtimeState?.state))
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(instance.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                    Text(platformConnectionLabel(for: instance, runtimeState: runtimeState))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if isStale {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 8))
-                        .foregroundStyle(.orange)
-                } else {
-                    Circle()
-                        .fill(platformColor(runtimeState?.state))
-                        .frame(width: 8, height: 8)
-                }
-            }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var platformDetailPanel: some View {
-        if let instance = selectedPlatformInstance {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: PlatformDescriptorRegistry.descriptor(for: instance.platformID)?.icon ?? "network")
-                            .font(.system(size: 28))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(instance.displayName)
-                                .font(.system(size: 18, weight: .semibold))
-                            Text(instance.platformID)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                        Spacer()
-                    }
-
-                    if gatewayStore.snapshot.runtimeIsStale {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text("gateway_state.json is stale; showing cached platform states.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-
-                    GroupBox("Configuration") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID) {
-                                ForEach(descriptor.fields) { field in
-                                    platformConfigFieldRow(field)
-                                }
-                            }
-
-                            HStack {
-                                Button("Save Config") {
-                                    savePlatformConfig()
-                                }
+        // 平台状态来自 gateway_state.json（文件契约）；接入/改配置走助手 + files-as-interface。
+        let platforms = (gatewayStore.snapshot.runtime?.platforms ?? [:])
+            .filter { $0.key.lowercased() != "cli" }
+            .sorted { $0.key < $1.key }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("消息平台") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("平台连接状态直接来自 gateway_state.json。接入或调整平台：在“助手”里用自然语言描述（如“接入 Telegram”），助手读取现状后给出 config set 提议；平台密钥请在 .env 里填写后重启 gateway。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Button("问助手接入/调整") { selectedTab = .assistant }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(isSavingPlatforms)
-
-                                if canApplyNeteaseEmailPreset {
-                                    Button("Apply 163/188 Preset") {
-                                        applyNeteaseEmailPreset()
-                                    }
-                                    .disabled(isSavingPlatforms)
-                                }
-
-                                Button("Delete Platform") {
-                                    deletePlatformConfig()
-                                }
-                                .foregroundStyle(.red)
-                            }
-
-                            if isSavingPlatforms {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-
-                            if let platformStatusMessage {
-                                platformStatusBanner(platformStatusMessage)
+                            Button("编辑 .env") { profileStore.openEnvFile() }
+                            Button("编辑 config.yaml") { profileStore.openConfigFile() }
+                        }
+                        if platforms.isEmpty {
+                            stationInfoBanner(title: "还没有已加载的消息平台", message: "在 .env 配好平台密钥并重启 gateway 后，这里会显示连接状态。", color: .blue)
+                        } else {
+                            ForEach(platforms, id: \.key) { entry in
+                                platformRuntimeRow(key: entry.key, state: entry.value)
+                                Divider()
                             }
                         }
-                        .padding(.top, 4)
                     }
-
-                    if let runtime = gatewayStore.snapshot.runtime?.platforms[instance.platformID] {
-                        GroupBox("Runtime Status") {
-                            platformRuntimeRow(key: instance.platformID, state: runtime)
-                                .padding(.top, 4)
-                        }
-                    }
-
-                    GroupBox("Diagnostics") {
-                        platformDiagnosticsSection(for: instance)
-                            .padding(.top, 4)
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .background(Color(nsColor: .windowBackgroundColor))
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("No platform selected")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("Pick a platform from the left to edit its settings, or add a new one.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        }
-    }
-
-    private func platformConfigFieldRow(_ field: PlatformConfigField) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(field.label)
-                .font(.system(size: 12, weight: .medium))
-            if field.isSecret {
-                SecureField(field.label, text: platformConfigBinding(for: field.key))
-                    .textFieldStyle(.roundedBorder)
-            } else {
-                TextField(field.label, text: platformConfigBinding(for: field.key))
-                    .textFieldStyle(.roundedBorder)
-            }
-            if !field.helpText.isEmpty {
-                Text(field.helpText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var addPlatformWizardSheet: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Add Platform")
-                            .font(.system(size: 18, weight: .semibold))
-                        Spacer()
-                    }
-
-                    Picker("Platform", selection: $newPlatformPresetID) {
-                        Text("Select a platform...").tag("")
-                        ForEach(PlatformDescriptorRegistry.allPlatforms) { platform in
-                            Text(platform.displayName).tag(platform.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .onChange(of: newPlatformPresetID) { _, newValue in
-                        applyPlatformPreset(newValue)
-                    }
-
-                    if let descriptor = PlatformDescriptorRegistry.descriptor(for: newPlatformPresetID) {
-                        GroupBox("Setup Instructions") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(descriptor.setupInstructions, id: \.self) { line in
-                                    Text(line)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-
-                        GroupBox("Configuration") {
-                            VStack(alignment: .leading, spacing: 12) {
-                                ForEach(descriptor.fields) { field in
-                                    platformWizardFieldRow(field)
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Button("Cancel") {
-                        showAddPlatformWizard = false
-                        platformStatusMessage = nil
-                    }
-                    Spacer()
-                    Button("Add") {
-                        commitNewPlatform()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newPlatformPresetID.isEmpty || isSavingPlatforms)
-                }
-
-                if let platformStatusMessage {
-                    platformStatusBanner(platformStatusMessage)
+                    .padding(.top, 4)
                 }
             }
             .padding(20)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 560, idealWidth: 640, minHeight: 480, idealHeight: 600)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func platformStatusBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: message.hasPrefix("Failed") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(message.hasPrefix("Failed") ? Color.red : Color.accentColor)
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background((message.hasPrefix("Failed") ? Color.red : Color.accentColor).opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    @ViewBuilder
-    private func platformDiagnosticsSection(for instance: PlatformInstance) -> some View {
-        let runtimeState = gatewayStore.snapshot.runtime?.platforms[instance.platformID]
-        let hints = platformDiagnosticHints(for: instance, runtimeState: runtimeState, logLines: platformDiagnosticLines)
-        let boundSessions = gatewayStore.snapshot.bindingEntries(for: instance.platformID)
-        let modelOverrides = gatewayStore.snapshot.trustedRuntime?.modelOverrides?[instance.platformID] ?? []
-
-        VStack(alignment: .leading, spacing: 12) {
-            if let platformDiagnosticSummary {
-                platformDiagnosticBanner(platformDiagnosticSummary, isWarning: !instance.isEnabled || runtimeState == nil || runtimeState?.state != "connected")
-            }
-
-            HStack {
-                Button("Restart Gateway") {
-                    gatewayStore.restartService()
-                }
-                .buttonStyle(.bordered)
-
-                Button("Open gateway.log") {
-                    gatewayStore.openGatewayLog()
-                }
-
-                Button("Open error.log") {
-                    gatewayStore.openGatewayErrorLog()
-                }
-
-                Button(isCheckingPlatformDependencies ? "Checking Dependencies..." : "Check Dependencies") {
-                    refreshPlatformDiagnostics()
-                }
-                .disabled(isCheckingPlatformDependencies)
-            }
-
-            platformDependencySection
-
-            if !boundSessions.isEmpty || !modelOverrides.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Bound Sessions")
-                        .font(.system(size: 12, weight: .medium))
-
-                    ForEach(boundSessions) { binding in
-                        HStack(alignment: .top, spacing: 6) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(binding.sessionID)
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    statusBadge(gatewayStore.snapshot.isBindingLive(binding) ? "live" : "stored", color: gatewayStore.snapshot.isBindingLive(binding) ? .green : .secondary)
-                                }
-                                Text(binding.sessionKey)
-                                    .font(.system(size: 10, design: .monospaced))
-                                Text(binding.displayLabel)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                if !binding.displaySubtitle.isEmpty {
-                                    Text(binding.displaySubtitle)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                }
-                                if let override = modelOverrides.first(where: { $0.sessionKey == binding.sessionKey })?.overrideModel,
-                                   !override.isEmpty {
-                                    Text("override: \(override)")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                            Spacer()
-                            Menu {
-                                Button("Show Session") {
-                                    focusAgentSession(binding.sessionID)
-                                }
-                                Button("Open Transcript") {
-                                    openTranscript(for: binding)
-                                }
-                                Button("Reset Session") {
-                                    gatewayStore.submitPendingAction(type: "reset_session", sessionKey: binding.sessionKey)
-                                }
-                                Button("Clear Model Binding") {
-                                    gatewayStore.submitPendingAction(type: "clear_model_override", sessionKey: binding.sessionKey)
-                                }
-                                Button("Evict Cached Agent") {
-                                    gatewayStore.submitPendingAction(type: "evict_agent", sessionKey: binding.sessionKey)
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 12))
-                            }
-                            .menuStyle(.borderlessButton)
-                            .frame(width: 24)
-                        }
-                        .padding(8)
-                        .background(Color.secondary.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-
-                    ForEach(modelOverrides, id: \.sessionKey) { override in
-                        HStack(alignment: .top, spacing: 6) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(override.sessionKey ?? "unknown")
-                                    .font(.system(size: 10, design: .monospaced))
-                                if let model = override.overrideModel, !model.isEmpty {
-                                    Text("override: \(model)")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                            Spacer()
-                            Button {
-                                if let sk = override.sessionKey {
-                                    gatewayStore.submitPendingAction(type: "clear_model_override", sessionKey: sk)
-                                }
-                            } label: {
-                                Text("Clear")
-                                    .font(.system(size: 10))
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                        }
-                        .padding(8)
-                        .background(Color.orange.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                }
-            }
-
-            if !hints.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Suggested next steps")
-                        .font(.system(size: 12, weight: .medium))
-
-                    ForEach(Array(hints.enumerated()), id: \.offset) { _, hint in
-                        HStack(alignment: .top, spacing: 6) {
-                            Text("•")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text(hint)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Recent matching log lines")
-                    .font(.system(size: 12, weight: .medium))
-
-                if platformDiagnosticLines.isEmpty {
-                    Text("No recent matching log lines found for this platform.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(platformDiagnosticLines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 2)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var platformDependencySection: some View {
-        if isCheckingPlatformDependencies {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .scaleEffect(0.7)
-                Text("Checking platform dependencies...")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-        } else if !platformDependencyChecks.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Dependency Checks")
-                    .font(.system(size: 12, weight: .medium))
-
-                ForEach(platformDependencyChecks) { check in
-                    platformDependencyRow(check)
-                }
-            }
-        }
-    }
-
-    private func platformDependencyRow(_ check: PlatformDependencyCheck) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: check.status.symbol)
-                .foregroundStyle(check.status.color)
-                .frame(width: 18)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(check.title)
-                        .font(.system(size: 12, weight: .semibold))
-                    statusBadge(check.status.label, color: check.status.color)
-                }
-                Text(check.detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            if let action = check.action {
-                Button(platformDependencyActionTitle(action)) {
-                    performPlatformDependencyAction(action)
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-                .disabled(gatewayStore.isBusy)
-            }
-        }
-        .padding(10)
-        .background(check.status.color.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func platformDependencyActionTitle(_ action: PlatformDependencyAction) -> String {
-        switch action {
-        case .installLarkOAPI:
-            return "Install + Restart"
-        case .restartGateway:
-            return "Restart Gateway"
-        case .openGatewayLog:
-            return "Open Log"
-        case .openEnvFile:
-            return "Open .env"
-        }
-    }
-
-    private func performPlatformDependencyAction(_ action: PlatformDependencyAction) {
-        switch action {
-        case .installLarkOAPI:
-            gatewayStore.installPythonPackage(
-                packageName: "lark-oapi",
-                label: "Feishu dependency lark-oapi",
-                restartGatewayAfterInstall: true
-            )
-        case .restartGateway:
-            gatewayStore.restartService()
-        case .openGatewayLog:
-            gatewayStore.openGatewayLog()
-        case .openEnvFile:
-            profileStore.openEnvFile()
-        }
-    }
-
-    private func platformDiagnosticBanner(_ message: String, isWarning: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isWarning ? Color.orange : Color.accentColor)
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background((isWarning ? Color.orange : Color.accentColor).opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func platformDiagnosticHints(
-        for instance: PlatformInstance,
-        runtimeState: RuntimePlatformState?,
-        logLines: [String]
-    ) -> [String] {
-        let combinedContext = ([platformDiagnosticSummary ?? ""] + logLines).joined(separator: "\n").lowercased()
-        var hints: [String] = []
-
-        if !instance.isEnabled {
-            hints.append("Fill every required field and save config before expecting the gateway to load this platform.")
-            return hints
-        }
-
-        if gatewayStore.snapshot.runtimeIsStale {
-            hints.append("The live gateway process exists, but gateway_state.json is stale. Treat runtime/platform state as unknown until the gateway refreshes that file.")
-        }
-
-        if runtimeState == nil {
-            hints.append("The running gateway has not loaded this platform yet. Restart gateway after saving config so the adapter is created on startup.")
-        }
-
-        switch instance.platformID {
-        case "email":
-            if combinedContext.contains("unsafe login") || combinedContext.contains("kefu@188.com") {
-                hints.append("The email credentials are present, but the provider rejected mailbox selection as an unsafe login. This is happening after IMAP login, so it is more specific than a bad password.")
-                hints.append("For NetEase 163/188, this often means mailbox-side risk control or an IMAP client-identification requirement. HermesStation can preserve the config, but Hermes itself may still be blocked by the provider until the mailbox trust/security settings are cleared.")
-                hints.append("Hermes now supports explicit `EMAIL_IMAP_SEND_ID` and `EMAIL_SMTP_SECURITY`. For 163/188, prefer `EMAIL_IMAP_SEND_ID=always` and keep port 465 on `EMAIL_SMTP_SECURITY=ssl`.")
-            }
-
-            if combinedContext.contains("could not select inbox") {
-                hints.append("IMAP login succeeded, but the server refused INBOX selection. For 163/188 mailboxes this usually means account-security interception or missing IMAP authorization code.")
-            }
-
-            if combinedContext.contains("state auth") && combinedContext.contains("selected") {
-                hints.append("IMAP login likely succeeded, but the adapter failed before selecting INBOX. This usually points to mailbox-selection compatibility, not a missing EMAIL_* field.")
-                hints.append("Collect the gateway.log excerpt and patch Hermes email adapter to validate the result of `select(\"INBOX\")` before running SEARCH.")
-            }
-
-            if let imapHost = instance.configs["EMAIL_IMAP_HOST"]?.lowercased(), imapHost.contains("163.com") {
-                hints.append("163 Mail typically uses IMAP SSL on port 993. If SMTP later fails, try setting `EMAIL_SMTP_PORT` to 465 (SSL) or 587 (STARTTLS) in Hermes config.")
-            }
-
-            if combinedContext.contains("email_address, email_password") {
-                hints.append("Gateway still thinks required EMAIL_* values are missing. Re-save the platform config and restart gateway so runtime picks up the latest values.")
-            }
-        case "weixin":
-            if combinedContext.contains("server disconnected") {
-                hints.append("Server disconnected usually means an upstream or network interruption. If it keeps repeating, check network stability and the provider service health.")
-            }
-        case "feishu":
-            if combinedContext.contains("lark-oapi not installed") {
-                hints.append("Feishu config is present, but the Hermes Python environment is missing the optional `lark-oapi` package. Install the Feishu extra or run the package install command in this Hermes venv, then restart gateway.")
-            }
-            if combinedContext.contains("feishu_app_id/secret not set") {
-                hints.append("Gateway did not see FEISHU_APP_ID/FEISHU_APP_SECRET at startup. Check the current profile's `.env`, then restart gateway through Hermes.")
-            }
-            if combinedContext.contains("no close frame received or sent") {
-                hints.append("This websocket closed abnormally. Hermes usually reconnects automatically, but repeated failures point to network instability or the upstream websocket service.")
-            }
-        default:
-            break
-        }
-
-        if runtimeState?.state == "disconnected" && runtimeState?.errorMessage == nil && logLines.isEmpty {
-            hints.append("No recent matching error lines were found. Reproduce once, then reopen this panel or open gateway.log for the full trace.")
-        }
-
-        return Array(NSOrderedSet(array: hints)) as? [String] ?? hints
-    }
-
-    private static func loadPlatformDependencyChecks(
-        for instance: PlatformInstance,
-        runtimeState: RuntimePlatformState?,
-        summary: String,
-        logLines: [String],
-        settings: AppSettings
-    ) async -> [PlatformDependencyCheck] {
-        guard instance.isEnabled else { return [] }
-
-        let context = ([summary, runtimeState?.errorMessage ?? ""] + logLines)
-            .joined(separator: "\n")
-            .lowercased()
-        var checks: [PlatformDependencyCheck] = []
-
-        switch instance.platformID {
-        case "feishu":
-            let hasHealthyRuntime = runtimeState?.state == "connected"
-                && (runtimeState?.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let missingKeys = ["FEISHU_APP_ID", "FEISHU_APP_SECRET"].filter { key in
-                (instance.configs[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            if missingKeys.isEmpty {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-env-ok",
-                    status: .ok,
-                    title: "Feishu credentials",
-                    detail: "FEISHU_APP_ID and FEISHU_APP_SECRET are configured in this Hermes profile.",
-                    action: nil
-                ))
-            } else {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-env-missing",
-                    status: .blocker,
-                    title: "Feishu credentials missing",
-                    detail: "Fill \(missingKeys.joined(separator: " / ")) and save the platform config before restarting gateway.",
-                    action: .openEnvFile
-                ))
-            }
-
-            let hasRuntimeEnvMiss = context.contains("feishu_app_id/secret not set")
-                || (context.contains("feishu_app_id") && context.contains("feishu_app_secret") && context.contains("not set"))
-            if hasRuntimeEnvMiss && missingKeys.isEmpty && !hasHealthyRuntime {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-runtime-env-missing",
-                    status: .warning,
-                    title: "Gateway has stale Feishu env",
-                    detail: "The profile has credentials, but the running gateway did not see them at startup. Restart gateway after saving config.",
-                    action: .restartGateway
-                ))
-            }
-
-            let importStatus = await checkHermesPythonImport("lark_oapi", settings: settings)
-            let logSaysMissing = context.contains("lark-oapi not installed") || context.contains("lark_oapi")
-            if importStatus == false {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-lark-oapi-missing",
-                    status: .blocker,
-                    title: "lark-oapi package missing",
-                    detail: "Hermes can load Feishu credentials, but the selected Hermes Python environment cannot import lark_oapi.",
-                    action: .installLarkOAPI
-                ))
-            } else if importStatus == true && logSaysMissing && !hasHealthyRuntime {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-lark-oapi-restart",
-                    status: .warning,
-                    title: "lark-oapi now installed",
-                    detail: "The package is importable now, but recent logs still show an older missing-package error. Restart gateway to reload the adapter.",
-                    action: .restartGateway
-                ))
-            } else if importStatus == true {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-lark-oapi-ok",
-                    status: .ok,
-                    title: "lark-oapi package",
-                    detail: "The selected Hermes Python environment can import lark_oapi.",
-                    action: nil
-                ))
-            } else if logSaysMissing {
-                checks.append(PlatformDependencyCheck(
-                    id: "feishu-python-unknown",
-                    status: .blocker,
-                    title: "Cannot verify Feishu Python dependency",
-                    detail: "HermesStation could not find the Hermes Python executable, and recent logs show lark-oapi is missing.",
-                    action: nil
-                ))
-            }
-
-        case "email":
-            let configText = [
-                instance.configs["EMAIL_ADDRESS"],
-                instance.configs["EMAIL_USER"],
-                instance.configs["EMAIL_USERNAME"],
-                instance.configs["EMAIL_IMAP_HOST"],
-                instance.configs["EMAIL_SMTP_HOST"],
-            ]
-            .compactMap { $0?.lowercased() }
-            .joined(separator: "\n")
-            let isNeteaseMail = configText.contains("163.com") || configText.contains("188.com")
-            let imapIDPolicy = (instance.configs["EMAIL_IMAP_SEND_ID"] ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let smtpSecurity = (instance.configs["EMAIL_SMTP_SECURITY"] ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let smtpPort = (instance.configs["EMAIL_SMTP_PORT"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let unsafeLogin = context.contains("unsafe login")
-                || context.contains("login is unsafe")
-                || context.contains("unsafe authentication")
-            let inboxSelectFailure = context.contains("could not select inbox")
-
-            if unsafeLogin {
-                checks.append(PlatformDependencyCheck(
-                    id: "email-unsafe-login",
-                    status: .blocker,
-                    title: "Mailbox Unsafe Login",
-                    detail: "The 163/188 mailbox provider rejected the login as unsafe. Enable IMAP/SMTP authorization or app-specific password in the mailbox security settings, then restart gateway.",
-                    action: .openGatewayLog
-                ))
-            } else if inboxSelectFailure {
-                checks.append(PlatformDependencyCheck(
-                    id: "email-inbox-select-failed",
-                    status: .blocker,
-                    title: "INBOX selection failed",
-                    detail: "IMAP authentication succeeded, but the provider refused selecting INBOX. Check mailbox security settings and IMAP authorization before changing Hermes config.",
-                    action: .openGatewayLog
-                ))
-            } else if isNeteaseMail {
-                checks.append(PlatformDependencyCheck(
-                    id: "email-netease-warning",
-                    status: .info,
-                    title: "163/188 security mode",
-                    detail: "This mailbox family often requires IMAP/SMTP service to be enabled and an authorization code instead of the account password.",
-                    action: nil
-                ))
-
-                if imapIDPolicy == "never" {
-                    checks.append(PlatformDependencyCheck(
-                        id: "email-netease-imap-id-disabled",
-                        status: .warning,
-                        title: "IMAP ID is disabled",
-                        detail: "163/188 may reject INBOX access unless the client sends IMAP ID after LOGIN. Set EMAIL_IMAP_SEND_ID to auto or always.",
-                        action: .openEnvFile
-                    ))
-                } else {
-                    checks.append(PlatformDependencyCheck(
-                        id: "email-netease-imap-id-ok",
-                        status: .ok,
-                        title: "IMAP ID policy",
-                        detail: "EMAIL_IMAP_SEND_ID is \(imapIDPolicy.isEmpty ? "auto" : imapIDPolicy), which allows Hermes to send IMAP ID for 163/188.",
-                        action: nil
-                    ))
-                }
-
-                if smtpPort == "465" && !(smtpSecurity == "auto" || smtpSecurity == "ssl") {
-                    checks.append(PlatformDependencyCheck(
-                        id: "email-netease-smtp-security-mismatch",
-                        status: .warning,
-                        title: "SMTP security mismatches port 465",
-                        detail: "Port 465 should usually use SSL, not STARTTLS. Set EMAIL_SMTP_SECURITY to auto or ssl.",
-                        action: .openEnvFile
-                    ))
-                } else {
-                    checks.append(PlatformDependencyCheck(
-                        id: "email-netease-smtp-security-ok",
-                        status: .ok,
-                        title: "SMTP security mode",
-                        detail: "EMAIL_SMTP_SECURITY is \(smtpSecurity.isEmpty ? "auto" : smtpSecurity). Port \(smtpPort.isEmpty ? "?" : smtpPort) will use the matching SMTP transport.",
-                        action: nil
-                    ))
-                }
-            }
-
-            if context.contains("email_address, email_password") {
-                checks.append(PlatformDependencyCheck(
-                    id: "email-runtime-env-missing",
-                    status: .warning,
-                    title: "Gateway has stale EMAIL env",
-                    detail: "Hermes config contains email fields, but the running gateway still reports missing EMAIL_* values. Re-save config and restart gateway.",
-                    action: .restartGateway
-                ))
-            }
-
-        default:
-            break
-        }
-
-        if runtimeState == nil {
-            checks.append(PlatformDependencyCheck(
-                id: "\(instance.platformID)-runtime-missing",
-                status: .warning,
-                title: "Runtime adapter not loaded",
-                detail: "The platform is configured, but the current gateway runtime has not loaded this adapter yet.",
-                action: .restartGateway
-            ))
-        } else if checks.isEmpty && runtimeState?.state == "connected" {
-            checks.append(PlatformDependencyCheck(
-                id: "\(instance.platformID)-dependencies-ok",
-                status: .ok,
-                title: "No dependency blockers detected",
-                detail: "HermesStation did not detect a known dependency or account-security blocker for this connected platform.",
-                action: nil
-            ))
-        }
-
-        return uniquedPlatformDependencyChecks(checks)
-    }
-
-    private static func checkHermesPythonImport(_ importName: String, settings: AppSettings) async -> Bool? {
-        let python = HermesPaths(settings: settings).pythonExecutable
-        guard FileManager.default.isExecutableFile(atPath: python.path) else {
-            return nil
-        }
-        guard let result = try? await CommandRunner.run(python.path, ["-c", "import \(importName)"]) else {
-            return nil
-        }
-        return result.status == 0
-    }
-
-    private static func uniquedPlatformDependencyChecks(_ checks: [PlatformDependencyCheck]) -> [PlatformDependencyCheck] {
-        var seen = Set<String>()
-        return checks.filter { check in
-            if seen.contains(check.id) {
-                return false
-            }
-            seen.insert(check.id)
-            return true
-        }
-    }
-
-    private func platformWizardFieldRow(_ field: PlatformConfigField) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(field.label)
-                .font(.system(size: 12, weight: .medium))
-            if field.isSecret {
-                SecureField(field.label, text: newPlatformConfigBinding(for: field.key))
-                    .textFieldStyle(.roundedBorder)
-            } else {
-                TextField(field.label, text: newPlatformConfigBinding(for: field.key))
-                    .textFieldStyle(.roundedBorder)
-            }
-            if !field.helpText.isEmpty {
-                Text(field.helpText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
     private func platformRuntimeRow(key: String, state: RuntimePlatformState?) -> some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .center, spacing: 4) {
@@ -3118,356 +2157,6 @@ struct SettingsView: View {
         case "homeassistant", "home_assistant": return "house.fill"
         case "cli": return "terminal.fill"
         default: return "network"
-        }
-    }
-
-    private func platformConnectionLabel(for instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String {
-        if let state = runtimeState?.state, !state.isEmpty {
-            return state
-        }
-        if gatewayStore.snapshot.runtimeIsStale {
-            return "runtime status stale"
-        }
-        return instance.isEnabled ? "not connected" : "configuration incomplete"
-    }
-
-    private func resolvePlatformInstances() -> [PlatformInstance] {
-        let paths = HermesPaths(settings: settingsStore.settings)
-        let envValues = HermesProfileStore.parseEnvValues(from: paths.envURL)
-        let configValues = HermesProfileStore.parseConfigValues(from: paths.configURL)
-        let discovered = PlatformDescriptorRegistry.discoverInstances(envValues: envValues, configValues: configValues)
-
-        var byID = Dictionary(uniqueKeysWithValues: discovered.map { ($0.id, $0) })
-
-        for (platformID, overrideConfigs) in platformDraftOverrides {
-            guard let descriptor = PlatformDescriptorRegistry.descriptor(for: platformID) else { continue }
-            let baseConfigs = byID[platformID]?.configs ?? [:]
-            let mergedConfigs = mergedPlatformConfigs(for: platformID, base: baseConfigs.merging(overrideConfigs) { _, new in new })
-            let isEnabled = byID[platformID]?.isEnabled ?? mergedConfigs.values.contains {
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            byID[platformID] = PlatformInstance(
-                id: platformID,
-                platformID: platformID,
-                displayName: descriptor.displayName,
-                isEnabled: isEnabled,
-                configs: mergedConfigs
-            )
-        }
-
-        let order = Dictionary(uniqueKeysWithValues: PlatformDescriptorRegistry.allPlatforms.enumerated().map { ($1.id, $0) })
-        return byID.values.sorted {
-            (order[$0.platformID] ?? .max) < (order[$1.platformID] ?? .max)
-        }
-    }
-
-    private func refreshPlatformInstances() {
-        platformInstancesCache = resolvePlatformInstances()
-        refreshStationCapabilityData()
-    }
-
-    private func refreshPlatformDiagnostics() {
-        guard let instance = selectedPlatformInstance else {
-            platformDiagnosticSummary = nil
-            platformDiagnosticLines = []
-            platformDependencyChecks = []
-            isCheckingPlatformDependencies = false
-            return
-        }
-
-        let runtimeState = gatewayStore.snapshot.runtime?.platforms[instance.platformID]
-        let paths = HermesPaths(settings: settingsStore.settings)
-        let settings = settingsStore.settings
-        let platformID = instance.platformID
-        let summary = platformDiagnosticSummaryText(for: instance, runtimeState: runtimeState)
-        isCheckingPlatformDependencies = true
-
-        Task(priority: .utility) {
-            let lines = Self.loadPlatformDiagnosticLines(platformID: platformID, paths: paths)
-            let dependencyChecks = await Self.loadPlatformDependencyChecks(
-                for: instance,
-                runtimeState: runtimeState,
-                summary: summary,
-                logLines: lines,
-                settings: settings
-            )
-            await MainActor.run {
-                guard selectedPlatformInstanceID == platformID else {
-                    isCheckingPlatformDependencies = false
-                    return
-                }
-                platformDiagnosticSummary = summary
-                platformDiagnosticLines = lines
-                platformDependencyChecks = dependencyChecks
-                isCheckingPlatformDependencies = false
-            }
-        }
-    }
-
-    private func platformDiagnosticSummaryText(for instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String {
-        if !instance.isEnabled {
-            return "Configuration incomplete. Fill all required fields before the gateway can load this platform."
-        }
-        guard gatewayStore.snapshot.authoritativeGatewayPID != nil || gatewayStore.snapshot.runtime?.gatewayState == "running" else {
-            return "Gateway service is not running. Start or restart it after saving platform config."
-        }
-        if gatewayStore.snapshot.runtimeIsStale {
-            return "Gateway process is alive, but gateway_state.json is stale. HermesStation is trusting launchd/ps/gateway.pid instead of the runtime file."
-        }
-        guard let runtimeState else {
-            return "This platform is configured, but the running gateway has not loaded it into runtime yet. Restart gateway and check the logs below."
-        }
-        if let errorMessage = runtimeState.errorMessage, !errorMessage.isEmpty {
-            return errorMessage
-        }
-        switch runtimeState.state {
-        case "connected":
-            return "Platform is connected."
-        case "connecting":
-            return "Platform is connecting."
-        case "disconnected":
-            return "Gateway loaded the platform, but it is disconnected. Check the logs below for the last adapter error."
-        default:
-            return "Platform runtime state is unknown. Check the logs below."
-        }
-    }
-
-    private static func loadPlatformDiagnosticLines(platformID: String, paths: HermesPaths) -> [String] {
-        let files = [
-            ("gateway.log", paths.logsDir.appending(path: "gateway.log")),
-            ("gateway.error.log", paths.logsDir.appending(path: "gateway.error.log")),
-            ("errors.log", paths.logsDir.appending(path: "errors.log")),
-        ]
-
-        let keywords = platformDiagnosticKeywords(for: platformID)
-        var matches: [String] = []
-
-        for (name, url) in files where FileManager.default.fileExists(atPath: url.path) {
-            guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let lines = content
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .suffix(400)
-                .map(String.init)
-                .filter { line in
-                    keywords.contains { keyword in
-                        line.localizedCaseInsensitiveContains(keyword)
-                    }
-                }
-                .suffix(6)
-
-            matches.append(contentsOf: lines.map { "[\(name)] \($0)" })
-        }
-
-        return Array(matches.suffix(8))
-    }
-
-    private static func platformDiagnosticKeywords(for platformID: String) -> [String] {
-        switch platformID {
-        case "email":
-            return ["[Email]", "Email:", "EMAIL_", "imap", "smtp"]
-        case "feishu":
-            return ["[Lark]", "[Feishu]", "Feishu", "Lark"]
-        case "weixin":
-            return ["weixin", "wechat", "[Weixin]"]
-        case "wecom":
-            return ["wecom", "WeCom"]
-        case "matrix":
-            return ["matrix", "[Matrix]"]
-        default:
-            return [platformID, platformID.replacingOccurrences(of: "_", with: " ")]
-        }
-    }
-
-    private var selectedPlatformInstance: PlatformInstance? {
-        platformInstancesCache.first { $0.id == selectedPlatformInstanceID }
-    }
-
-    private func loadPlatformConfigDraft(for instance: PlatformInstance) {
-        platformConfigDrafts = mergedPlatformConfigs(for: instance.platformID, base: instance.configs)
-        platformStatusMessage = nil
-    }
-
-    private func mergedPlatformConfigs(for platformID: String, base: [String: String]) -> [String: String] {
-        var merged = base
-        if let overrides = platformDraftOverrides[platformID] {
-            merged.merge(overrides) { _, new in new }
-        }
-        return merged
-    }
-
-    private func platformConfigBinding(for key: String) -> Binding<String> {
-        Binding(
-            get: { platformConfigDrafts[key] ?? "" },
-            set: { platformConfigDrafts[key] = $0 }
-        )
-    }
-
-    private func newPlatformConfigBinding(for key: String) -> Binding<String> {
-        Binding(
-            get: { newPlatformConfigDrafts[key] ?? "" },
-            set: { newPlatformConfigDrafts[key] = $0 }
-        )
-    }
-
-    private func applyPlatformPreset(_ id: String) {
-        guard let descriptor = PlatformDescriptorRegistry.descriptor(for: id) else { return }
-        var drafts: [String: String] = [:]
-        for field in descriptor.fields {
-            drafts[field.key] = field.defaultValue ?? ""
-        }
-        newPlatformConfigDrafts = drafts
-        platformStatusMessage = nil
-    }
-
-    private func openAddPlatformWizard() {
-        newPlatformPresetID = ""
-        newPlatformConfigDrafts = [:]
-        platformStatusMessage = nil
-        showAddPlatformWizard = true
-    }
-
-    private var canApplyNeteaseEmailPreset: Bool {
-        guard let instance = selectedPlatformInstance, instance.platformID == "email" else { return false }
-        let host = (platformConfigDrafts["EMAIL_IMAP_HOST"] ?? instance.configs["EMAIL_IMAP_HOST"] ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return host.contains("163.com") || host.contains("188.com")
-    }
-
-    private func applyNeteaseEmailPreset() {
-        guard canApplyNeteaseEmailPreset else { return }
-        isSavingPlatforms = true
-        platformStatusMessage = nil
-
-        var mergedDrafts = platformConfigDrafts
-        if (mergedDrafts["EMAIL_SMTP_PORT"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            mergedDrafts["EMAIL_SMTP_PORT"] = "465"
-        }
-        if (mergedDrafts["EMAIL_IMAP_PORT"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            mergedDrafts["EMAIL_IMAP_PORT"] = "993"
-        }
-        mergedDrafts["EMAIL_IMAP_SEND_ID"] = "always"
-        mergedDrafts["EMAIL_IMAP_ID_NAME"] = (mergedDrafts["EMAIL_IMAP_ID_NAME"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "Hermes Agent"
-            : mergedDrafts["EMAIL_IMAP_ID_NAME"]
-        mergedDrafts["EMAIL_IMAP_ID_VENDOR"] = (mergedDrafts["EMAIL_IMAP_ID_VENDOR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "HermesStation"
-            : mergedDrafts["EMAIL_IMAP_ID_VENDOR"]
-        mergedDrafts["EMAIL_SMTP_SECURITY"] = "ssl"
-
-        Task {
-            let result = await runPlatformConfigCommands(mergedDrafts.sorted { $0.key < $1.key })
-            await MainActor.run {
-                switch result {
-                case .success:
-                    self.platformConfigDrafts = mergedDrafts
-                    if let instance = selectedPlatformInstance {
-                        self.platformDraftOverrides[instance.platformID] = mergedDrafts
-                    }
-                    self.refreshPlatformInstances()
-                    self.profileStore.load()
-                    self.gatewayStore.restartService()
-                    self.platformStatusMessage = "Applied 163/188 preset: IMAP ID enabled, SMTP 465 forced to SSL, gateway restarting."
-                case .failure(let error):
-                    self.platformStatusMessage = "Failed to apply 163/188 preset: \(error.localizedDescription)"
-                }
-                self.isSavingPlatforms = false
-            }
-        }
-    }
-
-    private func savePlatformConfig() {
-        guard selectedPlatformInstance != nil else { return }
-        isSavingPlatforms = true
-        Task {
-            let result = await runPlatformConfigCommands(platformConfigDrafts.sorted { $0.key < $1.key })
-            await MainActor.run {
-                isSavingPlatforms = false
-                switch result {
-                case .success:
-                    platformStatusMessage = "Platform config saved to the current Hermes profile."
-                    if let instance = selectedPlatformInstance {
-                        platformDraftOverrides[instance.platformID] = platformConfigDrafts
-                    }
-                    refreshPlatformInstances()
-                    profileStore.load()
-                    gatewayStore.refresh()
-                case .failure(let error):
-                    platformStatusMessage = "Failed to save platform config: \(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
-    private func deletePlatformConfig() {
-        guard let instance = selectedPlatformInstance,
-              let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID) else { return }
-        isSavingPlatforms = true
-        Task {
-            let updates = descriptor.fields.map { ($0.key, "") }
-            let result = await runPlatformConfigCommands(updates)
-            await MainActor.run {
-                isSavingPlatforms = false
-                switch result {
-                case .success:
-                    platformStatusMessage = "Platform removed from the current Hermes profile."
-                    platformDraftOverrides.removeValue(forKey: instance.platformID)
-                    refreshPlatformInstances()
-                    selectedPlatformInstanceID = nil
-                    platformConfigDrafts = [:]
-                    profileStore.load()
-                    gatewayStore.refresh()
-                case .failure(let error):
-                    platformStatusMessage = "Failed to delete platform: \(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
-    private func commitNewPlatform() {
-        guard !newPlatformPresetID.isEmpty,
-              let descriptor = PlatformDescriptorRegistry.descriptor(for: newPlatformPresetID) else { return }
-        isSavingPlatforms = true
-        Task {
-            let updates = descriptor.fields.map { field in
-                (field.key, newPlatformConfigDrafts[field.key] ?? field.defaultValue ?? "")
-            }
-            let result = await runPlatformConfigCommands(updates)
-            await MainActor.run {
-                isSavingPlatforms = false
-                switch result {
-                case .success:
-                    platformStatusMessage = "Platform added to the current Hermes profile."
-                    platformDraftOverrides[newPlatformPresetID] = Dictionary(uniqueKeysWithValues: updates.map { ($0.0, $0.1) })
-                    refreshPlatformInstances()
-                    showAddPlatformWizard = false
-                    profileStore.load()
-                    gatewayStore.refresh()
-                    selectedPlatformInstanceID = newPlatformPresetID
-                    if let instance = platformInstancesCache.first(where: { $0.id == newPlatformPresetID }) {
-                        loadPlatformConfigDraft(for: instance)
-                    }
-                case .failure(let error):
-                    platformStatusMessage = "Failed to add platform: \(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
-    private func runPlatformConfigCommands(_ updates: [(key: String, value: String)]) async -> Result<Void, Error> {
-        do {
-            for (key, value) in updates {
-                let result = try await CommandRunner.runHermes(settingsStore.settings, ["config", "set", key, value])
-                guard result.status == 0 else {
-                    let message = result.combinedOutput.isEmpty
-                        ? "Command failed: hermes config set \(key)"
-                        : result.combinedOutput
-                    throw NSError(domain: "HermesStation.Platforms", code: Int(result.status), userInfo: [NSLocalizedDescriptionKey: message])
-                }
-            }
-            return .success(())
-        } catch {
-            return .failure(error)
         }
     }
 
@@ -4308,23 +2997,10 @@ struct SettingsView: View {
         }
     }
 
-    private var stationCapabilityCards: [HermesCapabilityCard] {
-        stationCapabilityCardsCache
-    }
-
-    private var stationTopGapCard: HermesCapabilityCard? {
-        stationCapabilityCards.first { $0.readiness != .ready }
-    }
-
-    private var stationCapabilityRecommendations: [HermesCapabilityRecommendation] {
-        stationCapabilityRecommendationsCache
-    }
-
     private var stationDiagnosticsTrigger: String {
         [
             gatewayStore.snapshot.trustedRuntime?.updatedAt ?? "",
             gatewayStore.snapshot.serviceStatus.rawValue,
-            selectedPlatformInstanceID ?? "",
             String(gatewayStore.snapshot.doctorReport?.ranAt.timeIntervalSinceReferenceDate ?? 0)
         ].joined(separator: "|")
     }
@@ -4359,13 +3035,12 @@ struct SettingsView: View {
     }
 
     private var connectedPlatformCount: Int {
-        platformInstancesCache.filter { instance in
-            gatewayStore.snapshot.runtime?.platforms[instance.platformID]?.state == "connected"
-        }.count
+        (gatewayStore.snapshot.runtime?.platforms ?? [:])
+            .filter { $0.key.lowercased() != "cli" && $0.value.state == "connected" }.count
     }
 
     private var configuredPlatformCount: Int {
-        platformInstancesCache.filter(\.isEnabled).count
+        (gatewayStore.snapshot.runtime?.platforms ?? [:]).filter { $0.key.lowercased() != "cli" }.count
     }
 
     private var profileOverviews: [HermesProfileOverview] {
@@ -4374,9 +3049,6 @@ struct SettingsView: View {
 
     private func profileOverview(for settings: AppSettings) -> HermesProfileOverview {
         let paths = HermesPaths(settings: settings)
-        let configValues = HermesProfileStore.parseConfigValues(from: paths.configURL)
-        let envValues = HermesProfileStore.parseEnvValues(from: paths.envURL)
-        let configuredPlatforms = PlatformDescriptorRegistry.discoverInstances(envValues: envValues, configValues: configValues)
         let totalModelCount = settings.modelProviders.reduce(into: 0) { partial, provider in
             partial += provider.models.count
         }
@@ -4385,8 +3057,6 @@ struct SettingsView: View {
             id: settings.id,
             settings: settings,
             paths: paths,
-            configuredPlatforms: configuredPlatforms,
-            enabledPlatformCount: configuredPlatforms.filter(\.isEnabled).count,
             totalModelCount: totalModelCount,
             multiAI: HermesProfileStore.loadMultiAISummary(settings: settings),
             configExists: FileManager.default.fileExists(atPath: paths.configURL.path),
@@ -4870,212 +3540,6 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
-    private func stationCapabilityCard(_ card: HermesCapabilityCard) -> some View {
-        let highlightedDependencies = stationHighlightedDependencies(for: card)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: card.domain.icon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(stationCapabilityDomainColor(card.domain))
-                    .frame(width: 24, alignment: .top)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(card.domain.title)
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(card.domain.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-                statusBadge(card.readiness.label, color: stationCapabilityReadinessColor(card.readiness))
-            }
-
-            Text(card.summary)
-                .font(.system(size: 12))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                summaryPill(title: "Readiness", value: card.progressLabel)
-                if card.warningDependencyCount > 0 {
-                    summaryPill(title: "Attention", value: "\(card.warningDependencyCount)")
-                }
-            }
-
-            if let providerLine = card.providerLine, !providerLine.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(providerLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            if let evidenceLine = card.evidenceLine, !evidenceLine.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(evidenceLine)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(highlightedDependencies) { dependency in
-                    HStack(alignment: .top, spacing: 8) {
-                        Circle()
-                            .fill(stationCapabilityDependencyColor(dependency.state))
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 4)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(dependency.title)
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(dependency.state.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(stationCapabilityDependencyColor(dependency.state))
-                            }
-                            Text(dependency.detail)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            HStack {
-                Button(stationCapabilityPrimaryActionTitle(for: card)) {
-                    performStationCapabilityPrimaryAction(for: card)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(gatewayStore.isBusy || profileStore.isSaving)
-
-                Button(stationCapabilitySecondaryActionTitle(for: card)) {
-                    performStationCapabilitySecondaryAction(for: card)
-                }
-                .disabled(gatewayStore.isBusy || profileStore.isSaving)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func stationCapabilityRecommendationCard(_ recommendation: HermesCapabilityRecommendation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recommendation.title)
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(recommendation.targetDomains.map(\.title).joined(separator: " + "))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            Text(recommendation.summary)
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(recommendation.reason)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button(recommendation.actionTitle) {
-                performStationRecommendationAction(recommendation)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(gatewayStore.isBusy || profileStore.isSaving)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color.accentColor.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    @ViewBuilder
-    private func packSheet(for pack: HermesPackKind) -> some View {
-        switch pack {
-        case .research:
-            HermesPackSheetView(
-                icon: "magnifyingglass.circle.fill",
-                title: "Research Pack",
-                intro: "这一版会自动完成 HermesStation 已经能安全托管的研究能力改动：搜索后端、CLI toolsets、内置 research/document skills，以及 doctor 校准。需要外部密钥或第三方依赖的部分会单独列出来，不会偷偷修改。",
-                safeChangesDescription: "These steps are backed by Hermes CLI mutations and can be applied directly from HermesStation.",
-                whyText: "Research Pack 把“研究助手”压成一个具体本地状态：可用的搜索后端、启用的 web/browser 工具、启用的 research/document skills，以及 doctor-backed trust baseline。",
-                message: packMessages[.research],
-                isLoading: isLoadingPacks,
-                isApplyingAll: applyingPackKinds.contains(.research),
-                steps: researchPackSnapshot?.steps ?? [],
-                optionalUpgrades: researchPackSnapshot?.optionalUpgrades ?? [],
-                receipts: packReceipts,
-                inFlightStepIDs: inFlightPackStepIDs,
-                supportActions: [
-                    HermesPackSupportAction(id: "research-env", title: "Open .env") {
-                        profileStore.openEnvFile()
-                    },
-                    HermesPackSupportAction(id: "research-tools", title: "Open Tools") {
-                        selectedTab = .tools
-                        activePackSheet = nil
-                    },
-                    HermesPackSupportAction(id: "research-skills", title: "Open Skills") {
-                        selectedTab = .skills
-                        activePackSheet = nil
-                    }
-                ],
-                onRefresh: { loadCapabilityPacks(force: true) },
-                onApplyAll: applyResearchPackSafeChanges,
-                onApplyStep: applyResearchPackStep
-            )
-
-        case .content:
-            HermesPackSheetView(
-                icon: "paintpalette.fill",
-                title: "Content Pack",
-                intro: "这一版会自动补齐内容创作常用的 Hermes 基础能力：creative toolsets、内容 skills 和 doctor 校准。图像或高质量音频 provider 这类需要外部密钥的升级，会明确列成手动步骤。",
-                safeChangesDescription: "These steps are safe CLI-backed mutations that move Hermes from generic chat toward repeatable content output.",
-                whyText: "Content Pack 把“能产出”拆成可执行的配置面：image/tts/vision/skills toolsets、内容相关 skills，以及一条 doctor-backed trust path。",
-                message: packMessages[.content],
-                isLoading: isLoadingPacks,
-                isApplyingAll: applyingPackKinds.contains(.content),
-                steps: contentPackSnapshot?.steps ?? [],
-                optionalUpgrades: contentPackSnapshot?.optionalUpgrades ?? [],
-                receipts: packReceipts,
-                inFlightStepIDs: inFlightPackStepIDs,
-                supportActions: [
-                    HermesPackSupportAction(id: "content-env", title: "Open .env") {
-                        profileStore.openEnvFile()
-                    },
-                    HermesPackSupportAction(id: "content-models", title: "Open Models") {
-                        selectedTab = .model
-                        activePackSheet = nil
-                    },
-                    HermesPackSupportAction(id: "content-skills", title: "Open Skills") {
-                        selectedTab = .skills
-                        activePackSheet = nil
-                    }
-                ],
-                onRefresh: { loadCapabilityPacks(force: true) },
-                onApplyAll: applyContentPackSafeChanges,
-                onApplyStep: applyContentPackStep
-            )
-        }
-    }
-
     private func stationLatestRequestDumpCard(_ dump: LatestRequestDumpSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -5135,53 +3599,6 @@ struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
-    private func stationPlatformCard(_ instance: PlatformInstance) -> some View {
-        let runtimeState = gatewayStore.snapshot.runtime?.platforms[instance.platformID]
-        let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID)
-        let bindings = gatewayStore.snapshot.bindingEntries(for: instance.platformID)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: descriptor?.icon ?? "network")
-                    .foregroundStyle(platformColor(runtimeState?.state))
-                    .frame(width: 20)
-                Text(instance.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                statusBadge(stationPlatformStatusText(instance, runtimeState: runtimeState), color: stationPlatformStatusColor(instance, runtimeState: runtimeState))
-            }
-
-            if let note = stationPlatformSpotlight(instance, runtimeState: runtimeState) {
-                Text(note)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            detailRowCompact("Home", stationPlatformHome(instance))
-            detailRowCompact("Allowed", stationPlatformAllowlist(instance))
-            detailRowCompact("Transport", stationPlatformTransport(instance))
-            if !bindings.isEmpty {
-                detailRowCompact("Bindings", "\(bindings.count) session(s) · latest \(bindings[0].displayLabel)")
-            }
-
-            HStack {
-                Button("Manage") {
-                    selectedPlatformInstanceID = instance.id
-                    loadPlatformConfigDraft(for: instance)
-                    selectedTab = .platforms
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Logs") {
-                    gatewayStore.openGatewayLog()
-                }
-            }
-        }
-        .padding(12)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
     private func stationProfileRow(_ overview: HermesProfileOverview) -> some View {
         let isActive = overview.id == settingsStore.activeProfileID
         let summary = overview.multiAI
@@ -5226,7 +3643,7 @@ struct SettingsView: View {
             }
 
             HStack(spacing: 8) {
-                summaryPill(title: "Platforms", value: "\(overview.enabledPlatformCount)/\(overview.configuredPlatforms.count)")
+                summaryPill(title: "Models", value: "\(overview.totalModelCount)")
                 summaryPill(title: "Saved APIs", value: "\(overview.settings.modelProviders.count)")
                 summaryPill(title: "Models", value: "\(overview.totalModelCount)")
                 summaryPill(title: "Runtime", value: overview.runtimeExists ? "present" : "missing")
@@ -5426,135 +3843,6 @@ struct SettingsView: View {
         return "\(provider) · \(model)"
     }
 
-    private func stationPlatformStatusText(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String {
-        if gatewayStore.snapshot.runtimeIsStale {
-            return "stale"
-        }
-        if let state = runtimeState?.state, !state.isEmpty {
-            return state
-        }
-        return instance.isEnabled ? "configured" : "partial"
-    }
-
-    private func stationPlatformStatusColor(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> Color {
-        if gatewayStore.snapshot.runtimeIsStale {
-            return .orange
-        }
-        if let state = runtimeState?.state {
-            return platformColor(state)
-        }
-        return instance.isEnabled ? .blue : .orange
-    }
-
-    private func stationPlatformHome(_ instance: PlatformInstance) -> String {
-        switch instance.platformID {
-        case "email":
-            return firstNonEmpty(instance.configs["EMAIL_HOME_ADDRESS"], instance.configs["EMAIL_ADDRESS"]) ?? "not set"
-        case "feishu":
-            return firstNonEmpty(instance.configs["FEISHU_HOME_CHANNEL"], instance.configs["FEISHU_HOME_CHANNEL_NAME"]) ?? "not set"
-        case "weixin":
-            return firstNonEmpty(instance.configs["WEIXIN_HOME_CHANNEL"], instance.configs["WEIXIN_HOME_CHANNEL_NAME"]) ?? "not set"
-        default:
-            return firstNonEmpty(
-                instance.configs["\(instance.platformID.uppercased())_HOME_CHANNEL"],
-                instance.configs["\(instance.platformID.uppercased())_HOME_CHANNEL_NAME"]
-            ) ?? "not set"
-        }
-    }
-
-    private func stationPlatformAllowlist(_ instance: PlatformInstance) -> String {
-        let keys: [String]
-        switch instance.platformID {
-        case "email":
-            keys = ["EMAIL_ALLOWED_USERS", "EMAIL_ALLOW_ALL_USERS"]
-        case "feishu":
-            keys = ["FEISHU_ALLOWED_USERS"]
-        case "weixin":
-            keys = ["WEIXIN_ALLOWED_USERS", "WEIXIN_ALLOW_ALL_USERS"]
-        default:
-            keys = [
-                "\(instance.platformID.uppercased())_ALLOWED_USERS",
-                "\(instance.platformID.uppercased())_ALLOW_ALL_USERS"
-            ]
-        }
-
-        if let allowAllKey = keys.first(where: { $0.hasSuffix("ALLOW_ALL_USERS") }),
-           instance.configs[allowAllKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "true" {
-            return "allow all"
-        }
-        if let allowlistKey = keys.first(where: { $0.hasSuffix("ALLOWED_USERS") }),
-           let raw = instance.configs[allowlistKey],
-           !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let count = raw.split(separator: ",").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-            return count == 0 ? "configured" : "\(count) entries"
-        }
-        return "not set"
-    }
-
-    private func stationPlatformTransport(_ instance: PlatformInstance) -> String {
-        switch instance.platformID {
-        case "email":
-            let imap = firstNonEmpty(instance.configs["EMAIL_IMAP_HOST"], instance.configs["EMAIL_ADDRESS"]) ?? "IMAP"
-            let smtp = firstNonEmpty(instance.configs["EMAIL_SMTP_HOST"], instance.configs["EMAIL_SMTP_PORT"]) ?? "SMTP"
-            let imapIDPolicy = firstNonEmpty(instance.configs["EMAIL_IMAP_SEND_ID"]) ?? "auto"
-            let smtpSecurity = firstNonEmpty(instance.configs["EMAIL_SMTP_SECURITY"]) ?? "auto"
-            return "\(imap) -> \(smtp) · id:\(imapIDPolicy) · smtp:\(smtpSecurity)"
-        case "feishu":
-            let mode = firstNonEmpty(instance.configs["FEISHU_CONNECTION_MODE"]) ?? "default"
-            if mode == "webhook" {
-                let host = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_HOST"]) ?? "127.0.0.1"
-                let port = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_PORT"]) ?? "8765"
-                let path = firstNonEmpty(instance.configs["FEISHU_WEBHOOK_PATH"]) ?? "/feishu/webhook"
-                return "webhook @ \(host):\(port)\(path)"
-            }
-            let domain = firstNonEmpty(instance.configs["FEISHU_DOMAIN"]) ?? "feishu"
-            return "\(mode) · \(domain)"
-        case "weixin":
-            return firstNonEmpty(instance.configs["WEIXIN_BASE_URL"], instance.configs["WEIXIN_DM_POLICY"]) ?? "default"
-        default:
-            return descriptorTransportFallback(for: instance)
-        }
-    }
-
-    private func descriptorTransportFallback(for instance: PlatformInstance) -> String {
-        if let descriptor = PlatformDescriptorRegistry.descriptor(for: instance.platformID) {
-            return descriptor.tokenVar
-        }
-        return "default"
-    }
-
-    private func stationPlatformSpotlight(_ instance: PlatformInstance, runtimeState: RuntimePlatformState?) -> String? {
-        if let errorMessage = runtimeState?.errorMessage, !errorMessage.isEmpty {
-            return errorMessage
-        }
-
-        switch instance.platformID {
-        case "email":
-            if !instance.isEnabled {
-                return "Email 需要 IMAP/SMTP 四件套齐全，配置好了以后再重启 gateway。"
-            }
-            if stationPlatformAllowlist(instance) == "not set" {
-                return "建议立刻补上允许发件人列表，不然邮箱入口会过于暴露。"
-            }
-            if let host = instance.configs["EMAIL_IMAP_HOST"]?.lowercased(),
-               (host.contains("163.com") || host.contains("188.com")) {
-                let imapIDPolicy = firstNonEmpty(instance.configs["EMAIL_IMAP_SEND_ID"]) ?? "auto"
-                let smtpSecurity = firstNonEmpty(instance.configs["EMAIL_SMTP_SECURITY"]) ?? "auto"
-                return "163/188 已启用专项兼容参数：IMAP ID=\(imapIDPolicy)，SMTP=\(smtpSecurity)。"
-            }
-            return "邮箱是最容易掉线的入口之一，优先检查授权码、IMAP/SMTP 主机和 home address。"
-        case "feishu":
-            if !instance.isEnabled {
-                return "Feishu 需要 App ID / Secret，connection mode 也要和实际部署方式一致。"
-            }
-            return "Feishu 出问题时，常见根因是 `lark-oapi` 缺失、App Secret 不一致，或者 websocket/webhook 模式选错。"
-        case "weixin":
-            return "Weixin 入口依赖账号侧稳定性，适合在这里集中看 token、home channel 和 group policy。"
-        default:
-            return nil
-        }
-    }
-
     private func detailRowCompact(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(title)
@@ -5720,321 +4008,6 @@ struct SettingsView: View {
         .padding(.vertical, 6)
         .background(Color.secondary.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func stationHighlightedDependencies(for card: HermesCapabilityCard) -> [HermesCapabilityDependency] {
-        card.dependencies
-            .sorted { lhs, rhs in
-                let left = stationCapabilityDependencyRank(lhs.state)
-                let right = stationCapabilityDependencyRank(rhs.state)
-                if left != right {
-                    return left > right
-                }
-                return lhs.title < rhs.title
-            }
-            .prefix(3)
-            .map { $0 }
-    }
-
-    private func stationCapabilityDependencyRank(_ state: HermesCapabilityDependencyState) -> Int {
-        switch state {
-        case .blocked: return 3
-        case .warning: return 2
-        case .info: return 1
-        case .ok: return 0
-        }
-    }
-
-    private func stationCapabilityDomainColor(_ domain: HermesCapabilityDomain) -> Color {
-        switch domain {
-        case .identity: return .blue
-        case .memory: return .purple
-        case .perception: return .cyan
-        case .expression: return .orange
-        case .automation: return .green
-        case .observability: return .pink
-        }
-    }
-
-    private func stationCapabilityReadinessColor(_ readiness: HermesCapabilityReadiness) -> Color {
-        switch readiness {
-        case .ready: return .green
-        case .partial: return .blue
-        case .blocked: return .red
-        case .unverified: return .secondary
-        case .degraded: return .orange
-        }
-    }
-
-    private func stationCapabilityDependencyColor(_ state: HermesCapabilityDependencyState) -> Color {
-        switch state {
-        case .ok: return .green
-        case .info: return .blue
-        case .warning: return .orange
-        case .blocked: return .red
-        }
-    }
-
-    private func stationCapabilityPrimaryActionTitle(for card: HermesCapabilityCard) -> String {
-        switch card.domain {
-        case .identity:
-            return card.readiness == .blocked ? "Open Models" : "Open General"
-        case .memory:
-            return "Open Memory"
-        case .perception:
-            return "Open Platforms"
-        case .expression:
-            return "Open Models"
-        case .automation:
-            return "Open Cron"
-        case .observability:
-            if let doctorStatus = gatewayStore.snapshot.doctorReport?.status,
-               doctorStatus == .needsAttention || doctorStatus == .failed {
-                return "Doctor --fix"
-            }
-            if gatewayStore.snapshot.doctorReport == nil {
-                return "Doctor --fix"
-            }
-            return "Open Usage"
-        }
-    }
-
-    private func stationCapabilitySecondaryActionTitle(for card: HermesCapabilityCard) -> String {
-        switch card.domain {
-        case .identity:
-            return "Open Hermes"
-        case .memory:
-            return "Open Skills"
-        case .perception:
-            return "Open Tools"
-        case .expression:
-            return "Open Tools"
-        case .automation:
-            return "Open Platforms"
-        case .observability:
-            return "Open Environment"
-        }
-    }
-
-    private func performStationCapabilityPrimaryAction(for card: HermesCapabilityCard) {
-        switch card.domain {
-        case .identity:
-            selectedTab = card.readiness == .blocked ? .model : .general
-        case .memory:
-            selectedTab = .memory
-        case .perception:
-            selectedTab = .platforms
-        case .expression:
-            selectedTab = .model
-        case .automation:
-            selectedTab = .cronjobs
-        case .observability:
-            if let doctorStatus = gatewayStore.snapshot.doctorReport?.status,
-               doctorStatus == .needsAttention || doctorStatus == .failed {
-                gatewayStore.runDoctorFix()
-                return
-            }
-            if gatewayStore.snapshot.doctorReport == nil {
-                gatewayStore.runDoctorFix()
-                return
-            }
-            selectedTab = .usage
-        }
-    }
-
-    private func performStationCapabilitySecondaryAction(for card: HermesCapabilityCard) {
-        switch card.domain {
-        case .identity:
-            selectedTab = .station
-        case .memory:
-            selectedTab = .skills
-        case .perception:
-            selectedTab = .tools
-        case .expression:
-            selectedTab = .tools
-        case .automation:
-            selectedTab = .platforms
-        case .observability:
-            selectedTab = .environment
-        }
-    }
-
-    private func performStationRecommendationAction(_ recommendation: HermesCapabilityRecommendation) {
-        switch recommendation.id {
-        case "baseline":
-            if recommendation.actionTitle == "Open Models" {
-                selectedTab = .model
-            } else {
-                selectedTab = .general
-            }
-        case "research":
-            activePackSheet = .research
-        case "content":
-            activePackSheet = .content
-        case "automation":
-            if recommendation.actionTitle == "Open Platforms" {
-                selectedTab = .platforms
-            } else {
-                selectedTab = .cronjobs
-            }
-        case "trust":
-            gatewayStore.runDoctorFix()
-        default:
-            selectedTab = .station
-        }
-    }
-
-    private func loadCapabilityPacks(force: Bool = false) {
-        guard force || selectedTab == .station || activePackSheet != nil else { return }
-
-        let settingsID = settingsStore.settings.id
-        let currentSettings = settingsStore.settings
-        let currentSkills = skillEntries
-        let currentDoctor = gatewayStore.snapshot.doctorReport
-        let signature = capabilityPacksInputSignature(
-            settings: currentSettings,
-            skills: currentSkills,
-            doctorReport: currentDoctor
-        )
-
-        guard force || capabilityPacksSignature != signature else { return }
-        capabilityPacksSignature = signature
-
-        capabilityPacksTask?.cancel()
-        isLoadingPacks = true
-
-        capabilityPacksTask = Task(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-
-            let researchSnapshot = await HermesResearchPackPlanner.load(
-                settings: currentSettings,
-                skillEntries: currentSkills,
-                doctorReport: currentDoctor
-            )
-            guard !Task.isCancelled else { return }
-            let contentSnapshot = await HermesContentPackPlanner.load(
-                settings: currentSettings,
-                skillEntries: currentSkills,
-                doctorReport: currentDoctor
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard settingsStore.settings.id == settingsID else { return }
-                researchPackSnapshot = researchSnapshot
-                contentPackSnapshot = contentSnapshot
-                isLoadingPacks = false
-            }
-        }
-    }
-
-    private func capabilityPacksInputSignature(
-        settings: AppSettings,
-        skills: [SkillCatalogEntry],
-        doctorReport: HermesDoctorReport?
-    ) -> String {
-        let skillState = skills
-            .map { "\($0.identifier):\($0.isEnabled):\($0.hash ?? "")" }
-            .sorted()
-            .joined(separator: ",")
-        let doctorState = doctorReport.map { "\($0.status.rawValue):\($0.ranAt.timeIntervalSinceReferenceDate)" } ?? "no-doctor"
-        return [
-            settings.id.uuidString,
-            settings.profileName,
-            settings.projectRootPath,
-            settings.launcherPath,
-            skillState,
-            doctorState
-        ].joined(separator: "|")
-    }
-
-    private func applyResearchPackSafeChanges() {
-        guard let snapshot = researchPackSnapshot, !applyingPackKinds.contains(.research) else { return }
-        applyPack(kind: .research) {
-            try await HermesResearchPackPlanner.applySafeChanges(settings: settingsStore.settings, snapshot: snapshot)
-        }
-    }
-
-    private func applyContentPackSafeChanges() {
-        guard let snapshot = contentPackSnapshot, !applyingPackKinds.contains(.content) else { return }
-        applyPack(kind: .content) {
-            try await HermesContentPackPlanner.applySafeChanges(settings: settingsStore.settings, snapshot: snapshot)
-        }
-    }
-
-    private func applyResearchPackStep(_ step: HermesResearchPackStep) {
-        applyPackStep(kind: .research, step: step)
-    }
-
-    private func applyContentPackStep(_ step: HermesResearchPackStep) {
-        applyPackStep(kind: .content, step: step)
-    }
-
-    private func applyPackStep(kind: HermesPackKind, step: HermesResearchPackStep) {
-        guard step.canRunIndividually, !inFlightPackStepIDs.contains(step.id) else { return }
-        inFlightPackStepIDs.insert(step.id)
-        packMessages[kind] = nil
-
-        Task {
-            do {
-                let receipt = try await HermesPackExecutor.apply(step: step, settings: settingsStore.settings)
-                await MainActor.run {
-                    inFlightPackStepIDs.remove(step.id)
-                    packReceipts[step.id] = receipt
-                    packMessages[kind] = receipt.summary
-                    reloadSkillEntries()
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            } catch {
-                await MainActor.run {
-                    inFlightPackStepIDs.remove(step.id)
-                    packReceipts[step.id] = HermesPackStepReceipt(
-                        id: "\(step.id)-failure-\(UUID().uuidString)",
-                        stepID: step.id,
-                        status: .failure,
-                        summary: "Failed to run \(step.title).",
-                        output: error.localizedDescription,
-                        ranAt: Date()
-                    )
-                    packMessages[kind] = "Failed to run \(step.title): \(error.localizedDescription)"
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            }
-        }
-    }
-
-    private func applyPack(
-        kind: HermesPackKind,
-        task: @escaping () async throws -> [HermesPackStepReceipt]
-    ) {
-        guard !applyingPackKinds.contains(kind) else { return }
-        applyingPackKinds.insert(kind)
-        packMessages[kind] = nil
-
-        Task {
-            do {
-                let receipts = try await task()
-                await MainActor.run {
-                    for receipt in receipts {
-                        packReceipts[receipt.stepID] = receipt
-                    }
-                    packMessages[kind] = receipts.map(\.summary).joined(separator: "\n\n")
-                    applyingPackKinds.remove(kind)
-                    reloadSkillEntries()
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            } catch {
-                await MainActor.run {
-                    packMessages[kind] = "Failed to apply \(kind.title): \(error.localizedDescription)"
-                    applyingPackKinds.remove(kind)
-                    gatewayStore.refresh()
-                    loadCapabilityPacks()
-                }
-            }
-        }
     }
 
     private func skillRow(_ skill: SkillCatalogEntry) -> some View {
@@ -7264,11 +5237,7 @@ struct SettingsView: View {
     private func loadSelectedTabData(force: Bool = false) {
         switch selectedTab {
         case .station:
-            refreshStationCapabilityData(force: true)
             reloadKnowledgeCatalogs()
-            if !skillEntries.isEmpty {
-                loadCapabilityPacks(force: force)
-            }
         case .general:
             refreshProfileOverviews(force: true)
         case .sessions:
@@ -7354,7 +5323,6 @@ struct SettingsView: View {
                 memoryEntries = entries
                 isLoadingMemoryEntries = false
                 refreshMemoryDerivedState(force: true)
-                refreshStationCapabilityData()
             }
         }
     }
@@ -7373,38 +5341,8 @@ struct SettingsView: View {
                 skillEntries = entries
                 isLoadingSkillEntries = false
                 refreshSkillDerivedState(force: true)
-                refreshStationCapabilityData()
-                loadCapabilityPacks()
             }
         }
-    }
-
-    private func refreshStationCapabilityData(force: Bool = false) {
-        guard force || selectedTab == .station || activePackSheet != nil else { return }
-
-        let cards = HermesCapabilityEvaluator.evaluate(
-            settings: settingsStore.settings,
-            gatewaySnapshot: gatewayStore.snapshot,
-            profileSnapshot: profileStore.snapshot,
-            platformInstances: platformInstancesCache,
-            memoryEntries: memoryEntries,
-            skillEntries: skillEntries
-        )
-        .sorted { lhs, rhs in
-            if lhs.readiness.rank != rhs.readiness.rank {
-                return lhs.readiness.rank > rhs.readiness.rank
-            }
-            if lhs.warningDependencyCount != rhs.warningDependencyCount {
-                return lhs.warningDependencyCount > rhs.warningDependencyCount
-            }
-            return lhs.domain.title < rhs.domain.title
-        }
-
-        stationCapabilityCardsCache = cards
-        stationCapabilityRecommendationsCache = HermesCapabilityEvaluator.recommendations(
-            from: cards,
-            platformInstances: platformInstancesCache
-        )
     }
 
     private func refreshProfileOverviews(force: Bool = false) {
@@ -7508,31 +5446,21 @@ struct SettingsView: View {
         selectedSkillEntryID = filteredSkillEntries.first?.id
     }
 
-    private func toggleSkill(_ skill: SkillCatalogEntry) {
-        let action = skill.isEnabled ? "disable" : "enable"
-        isPerformingSkillAction = true
-        skillActionMessage = nil
-
-        Task {
-            do {
-                let result = try await CommandRunner.runHermes(settingsStore.settings, ["skills", action, skill.identifier])
-                await MainActor.run {
-                    let output = result.combinedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if output.isEmpty {
-                        skillActionMessage = "\(skill.name) \(skill.isEnabled ? "disabled" : "enabled")."
-                    } else {
-                        skillActionMessage = output
-                    }
-                    isPerformingSkillAction = false
-                    reloadSkillEntries()
-                }
-            } catch {
-                await MainActor.run {
-                    skillActionMessage = error.localizedDescription
-                    isPerformingSkillAction = false
-                }
-            }
-        }
+    /// 打开 Hermes 官方的交互式 skill 启用/禁用入口。
+    ///
+    /// 对齐说明（v0.18.2）：hermes **没有** `skills enable/disable <name>` 这种脚本化子命令
+    /// （v0.10/v0.16/v0.18 均无）——启用/禁用单个 skill 的唯一官方入口是交互式的
+    /// `hermes skills config`。这里在 Terminal 里打开它，改完回来点 Reload 刷新即可。
+    private func openSkillsConfig() {
+        let launcherPath = appDraft.launcherPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = settingsStore.settings.profileName
+        let command = launcherPath.isEmpty
+            ? "hermes -p \(profile) skills config"
+            : "\(launcherPath) -p \(profile) skills config"
+        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "tell application \"Terminal\" to do script \"\(escaped)\""
+        Task { _ = try? await CommandRunner.run("/usr/bin/osascript", ["-e", script]) }
+        skillActionMessage = "Hermes 的 skill 启用/禁用是交互式的，已在 Terminal 打开 `hermes skills config`。改完后回到这里点 Reload 刷新。"
     }
 
     private func formatMemoryTimestamp(_ date: Date?) -> String {
@@ -7563,10 +5491,6 @@ struct SettingsView: View {
     }
 
     private func focusPlatform(_ platformID: String) {
-        selectedPlatformInstanceID = platformID
-        if let instance = platformInstancesCache.first(where: { $0.platformID == platformID || $0.id == platformID }) {
-            loadPlatformConfigDraft(for: instance)
-        }
         selectedTab = .platforms
     }
 
