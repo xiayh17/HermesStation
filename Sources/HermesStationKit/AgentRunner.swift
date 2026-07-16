@@ -32,6 +32,10 @@ public protocol AgentRunner: Sendable {
 /// 无头执行走 `hermes chat -q <prompt> -Q`（-q = 单次非交互查询，-Q = quiet，只输出最终响应）。
 /// 注：不同 hermes 版本的顶层 `-z PROMPT` 是 `chat -q` 的快捷别名，但并非所有已安装版本都有；
 /// `chat -q` 是最通用的无头入口（本机实测：launcher 指向的版本无 `-z`，有 `chat -q`）。
+///
+/// TODO(上游 #3326 / PR #2916)：`hermes chat -q --output-format json` 落地后，
+/// 改为直接解析干净 JSON（result/session_id/usage/cost），删除下面的 `stripChatMetadata` 启发式。
+/// 详见 docs/UPSTREAM.md「上游现有 issue 映射」。
 public struct HermesChatRunner: AgentRunner {
     public let settings: AppSettings
 

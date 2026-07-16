@@ -1,7 +1,12 @@
 # 上游（NousResearch/hermes-agent）贡献清单
 
 消灭本仓库残余文本解析的治本之道是让 hermes CLI 输出机器可读格式。
-以下是建议提交的 issue/PR 草案；每落地一项，就删除本仓库对应的文本解析器。
+以下是相关诉求；每落地一项，就删除本仓库对应的文本解析器。
+
+> **⚠️ 先检索、不要重复提（2026-07-15 已检索 NousResearch/hermes-agent，对照最新版 v0.18.2）**：
+> 本清单的核心诉求上游**基本都已有 open issue**，且分析比本文档详尽。**请勿新提重复 issue**，
+> 而应到已有 issue 下声援 / 补充 HermesStation 作为具体消费者的用例。逐项映射见文末「上游现有 issue 映射」。
+> 最关键的是 **#23359（P2 tracking）** —— 它就是「CLI 缺少可脚本化/机器可读接口」这个总问题。
 
 ## 1. `hermes doctor --json`
 
@@ -41,19 +46,18 @@
 - 驻站 agent 修改配置前可以先校验 key/取值范围；
 - `config set` 的合法键自文档化。
 
-## 提交状态
+## 上游现有 issue 映射（2026-07-15 检索，对照最新版 v0.18.2）
 
-**核实于 2026-07-15，对照 hermes-agent 最新版 v0.18.2 (2026.7.7.2) 的官方 CLI reference：以下 4 项仍未实现，需求依然有效。**
+**结论：本文档 4 个诉求全部已被上游 open issue 覆盖，不要重复提。** 逐项对应：
 
-| 项 | 最新版 v0.18.2 现状 | Issue | 状态 |
+| 本文档诉求 | 最新版 v0.18.2 现状 | 上游已有 issue | 关系 |
 |---|---|---|---|
-| doctor --json | `hermes doctor [--fix]`，无 --json | 未提 | 待提交 |
-| tools list --json | 无 --json | 未提 | 待提交 |
-| status --json | `hermes status [--all] [--deep]`，无 --json | 未提 | 待提交 |
-| config schema | config 子命令 `{show,edit,set,path,env-path,check,migrate}`，无 schema | 未提 | 待提交 |
+| status/doctor/tools 机器可读接口 | status `[--all][--deep]`、doctor `[--fix]`，均无 `--json` | **#23359**（P2 tracking）"provider/model inventory has no scriptable surface" | **直接覆盖**：#23359 就是"CLI 缺少非交互/TTY-free 的可脚本化 `--json` 接口"这个总问题，明确点名"解析 doctor 自由文本"是痛点。去这里声援 + 补充 HermesStation 用例。 |
+| `hermes chat -q` 结构化输出 | 无（现用 `-Q` + 手工剥离 session_id/`(empty)`） | **#3326**（有 PR #2916）"add --output-format json flag for structured query output" | **直接覆盖**：对标 Codex/Claude Code 的 `--output-format json`（result/session_id/usage/cost）。**落地后本项目 `HermesChatRunner.stripChatMetadata` 启发式可删**，改解析干净 JSON。 |
+| `config schema` 校验 | config `{show,edit,set,path,env-path,check,migrate}`，无 schema | **#27342** "Config schema validation: missing Pydantic/schema enforcement" | **部分覆盖**：#27342 是加载时**内部验证**；本文档想要的"**对外暴露** schema 供 Control UI"（对标 OpenClaw）是其延伸——有了 Pydantic model 即可导出 schema。可在 #27342 下补充"暴露 schema 供外部 UI"的用例。 |
 
-**重要先例（利好，提 issue 时引用）**：上游已经在推进 `--json` 机器可读输出，只是尚未覆盖上面 4 个命令 —— 最新版**已有** `hermes send --json`、`hermes security audit --json`、`hermes kanban/boards ... --json`。所以"给 status/doctor/tools 加 --json"是**扩展既有模式**，不是引入新概念，成功率更高；提 issue 时直接引用这些先例。`config schema`（对标 OpenClaw `config schema`）在上游还完全没有，是更大的 feature。
+**利好先例**：上游已在推进 `--json`，只是尚未覆盖上述命令 —— 最新版**已有** `hermes send --json`、`hermes security audit --json`、`hermes kanban ... --json`。声援 #23359 时可引用这些先例，说明"给 status/doctor/tools 加 `--json` 是扩展既有模式"。
 
-**版本备注**：本项目 launcher 指向 v0.10.0（很旧），本机全局 hermes 为 v0.16.0，均落后于最新 v0.18.2。核实这些需求时以最新版官方文档为准，勿以本机旧版为据。
+**版本备注**：本项目 launcher 指向 v0.10.0（很旧），本机全局 hermes v0.16.0，均落后于最新 **v0.18.2 (2026.7.7.2)**。**一切以最新版官方文档/仓库为准，勿以本机旧版为据。**（附带发现：本项目管理的实例跑在落后 4 个大版本的 v0.10.0 上，值得单独评估升级。）
 
-> 注：提交前先在 hermes-agent 仓库搜索是否已有相关 issue/实现（CLI 迭代很快）。
+**行动建议**：不新提 issue；到 #23359 / #3326 / #27342 下补充 HermesStation 作为消费者的用例并 +1。若确需新提，先再次检索确认无重复。
